@@ -1,0 +1,26 @@
+[
+  {
+    "cmd": "/vr",
+    "name": "vr",
+    "delay": 320,
+    "start_delay": 0
+  },
+  {
+    "cmd": "/rb",
+    "name": "rb",
+    "delay": 320,
+    "start_delay": 80
+  },
+  {
+    "cmd": "/fam",
+    "name": "fam",
+    "delay": 320,
+    "start_delay": 160
+  },
+  {
+    "cmd": "/al",
+    "name": "al",
+    "delay": 320,
+    "start_delay": 240
+  }
+]
