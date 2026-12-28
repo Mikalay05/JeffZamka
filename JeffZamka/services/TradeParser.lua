@@ -13,17 +13,21 @@ function T.amount(s)
 end
 function T.index(style,body,match)
  if style~=2 and style~=4 and style~=5 then return end
- local i,result=style==5 and -1 or 0,nil
- for raw in body:gmatch('[^\r\n]+') do
+
+ local i=style==5 and -1 or 0
+ local result=nil
+
+ for raw in ((body or '')..'\n'):gmatch('([^\n]*)\n') do
   local s=P.clean(raw)
-  if s~='' then
-   if i>=0 and match(P.lower(s)) then
-    if result then return end
-    result=i
-   end
-   i=i+1
+
+  if i>=0 and s~='' and match(P.lower(s)) then
+   if result~=nil then return end
+   result=i
   end
+
+  i=i+1
  end
+
  return result
 end
 function T.target(s,j)
@@ -49,7 +53,7 @@ function T.plan(j,low,high)
  local rate=j.kind=='loyal' and low or math.min(math.floor(j.total/j.days),high)
  if rate<low then return end
  j.system=rate*j.days
- if j.kind=='loyal' or j.total-j.system<j.days then j.total=j.system end
+ if j.kind=='loyal' or (not j.upgraded and not j.quoted and j.total-j.system<j.days) then j.total=j.system end
  return rate
 end
 function T.confirm(s,j)

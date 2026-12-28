@@ -45,7 +45,7 @@ function A:keep(r)
 end
 function A:call(body,private,cb)
  if self.busy then return end
- body.action='access'
+ body.action='access';if not private then body.version=self.app.version end
  local a=self.app.auth
  local gen=a.generation
  local key=private and a.token or ''
