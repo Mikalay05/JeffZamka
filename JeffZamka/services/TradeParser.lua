@@ -13,17 +13,21 @@ function T.amount(s)
 end
 function T.index(style,body,match)
  if style~=2 and style~=4 and style~=5 then return end
- local i,result=style==5 and -1 or 0,nil
- for raw in body:gmatch('[^\r\n]+') do
+
+ local i=style==5 and -1 or 0
+ local result=nil
+
+ for raw in ((body or '')..'\n'):gmatch('([^\n]*)\n') do
   local s=P.clean(raw)
-  if s~='' then
-   if i>=0 and match(P.lower(s)) then
-    if result then return end
-    result=i
-   end
-   i=i+1
+
+  if i>=0 and s~='' and match(P.lower(s)) then
+   if result~=nil then return end
+   result=i
   end
+
+  i=i+1
  end
+
  return result
 end
 function T.target(s,j)

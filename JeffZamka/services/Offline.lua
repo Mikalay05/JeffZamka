@@ -60,10 +60,8 @@ function O:dialog(j,id,style,title,body)
  if not self:active(j) then return self:stopScan(j,'Чтение прервано') end
  local v=lines(body);local k=style==5 and 2 or 1
  local choice,nextPhase
- if (style==2 or style==4 or style==5) and j.phase=='root' and P.balance(title)
-  and P.lower(v[k] or ''):match('^%[1%]%s*пригласить в организацию')
-  and P.lower(v[k+1] or ''):match('^%[2%]%s*управление членами организации') then
-  choice,nextPhase=1,'mode'
+ if (style==2 or style==4 or style==5) and j.phase=='root' and P.balance(title) then
+  choice,nextPhase=P.menuIndex(style,title,body,'members'),'mode'
  elseif (style==2 or style==4 or style==5) and j.phase=='mode' and #v==k+1
   and P.lower(v[k] or ''):match('^%[?1[%]%.]?%s*игроки онлайн$')
   and P.lower(v[k+1] or ''):match('^%[?2[%]%.]?%s*игроки офф?лайн$') then

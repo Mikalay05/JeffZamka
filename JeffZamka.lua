@@ -1,4 +1,4 @@
-local VERSION='15.2.1'
+local VERSION='15.2.2'
 local DEFAULT_REPO='Mikalay05/JeffZamka'
 script_name('Jeff Zamka V'..VERSION)
 script_author('Jeff')
