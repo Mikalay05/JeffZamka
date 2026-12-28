@@ -23,15 +23,16 @@ function A:save()
 end
 function A:row(nick,date)
  local owner=self.app.auth.id
- local key=owner..'/'..date..'/'..nick:lower()
+ local ver=(self.app.auth.roles or {}).trackRev or 0
+ local key=owner..'/'..date..'/'..nick:lower()..(ver==0 and '' or '/'..ver)
  if not self.rows[key] then
-  self.rows[key]={owner=owner,day=date,nick=nick,stream=U.uuid(),online=0,afk=0,radio=0,fam=0,vr=0,rev=0,ack=0}
+  self.rows[key]={trackRev=ver,owner=owner,day=date,nick=nick,stream=U.uuid(),online=0,afk=0,radio=0,fam=0,vr=0,rev=0,ack=0}
  end
  return self.rows[key]
 end
 function A:time(now)
  local a=self.app.auth
- if not a.ok or not a.canLog or not a.clockBase then return end
+ if (a.roles and a.roles.tracking==false) or not a.ok or not a.canLog or not a.clockBase then return end
  return a.clockBase+now
 end
 function A:onMessage(text)
@@ -71,7 +72,8 @@ function A:send(now,date)
  if self.busy or now<self.nextSend or not a.connected or not self.app.http:idle() then return end
  local batch,refs={},{}
  for key,r in pairs(self.rows) do
-  if r.owner==a.id and r.day<date and r.ack==r.rev then self.rows[key]=nil;self.dirty=true
+  if r.owner==a.id and (r.trackRev or 0)~= ((a.roles or {}).trackRev or 0) then self.rows[key]=nil;self.dirty=true
+  elseif r.owner==a.id and r.day<date and r.ack==r.rev then self.rows[key]=nil;self.dirty=true
   elseif r.owner==a.id and r.rev>r.ack and #batch<20 then
    batch[#batch+1]={day=r.day,stream=r.stream,nick=r.nick,online=r.online,afk=r.afk,fam=r.fam,radio=r.radio,vr=r.vr}
    refs[#refs+1]={row=r,rev=r.rev}
@@ -80,8 +82,9 @@ function A:send(now,date)
  if #batch==0 or not self:save() then self.nextSend=now+5;return end
  self.nextSend=now+(self.app.window.settings.syncSeconds or 60)
  self.busy=true
- self.app.http:request(a.token,{action='activity',rows=batch},function(code,data)
+ self.app.http:request(a.token,{action='activity',track_rev=(a.roles or {}).trackRev or 0,rows=batch},function(code,data)
   self.busy=false
+  if code==409 then a.nextCheck=0;self.last=nil end
   if code==200 and data.success then
    for _,ref in ipairs(refs) do ref.row.ack=ref.rev end
    self.dirty=true
@@ -100,7 +103,9 @@ function A:update()
  if not epoch then
   self.last=nil;self.current=nil
   local a=self.app.auth
-  if a.ok and a.canLog and not a.clockBase then self.status='Нет времени сервера. Обновите fam-events.'
+  self.started=nil
+  if a.roles and a.roles.tracking==false then self.status='Сбор активности отключён';self.goalBar=nil;self.congrats=nil
+  elseif a.ok and a.canLog and not a.clockBase then self.status='Нет времени сервера. Обновите fam-events.'
   else self.status='Ожидание права записи' end
   return
  end

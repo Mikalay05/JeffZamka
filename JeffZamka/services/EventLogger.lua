@@ -42,6 +42,10 @@ end
 function EventLogger:onMessage(color,text)
  if type(text)~='string' then return end
  local s=U.clean(text):gsub(':[Cc][Aa][Ss][Hh]:',':CASH:')
+ if s:find('[Семья (Новости)]',1,true)==1 then
+  s=s:gsub('[%s\160]+',' '):gsub(' +%[([0-9]+)%]', '[%1]'):gsub('%] +:',']:'):gsub(' +$','')
+  if s:find('пригласил в семью нового члена',1,true) then s=s:gsub('%]%s*[!.]*$',']!') end
+ end
  if self.details.pending then
   local ok,err=pcall(self.details.onMessage,self.details,s);if not ok then self.debug:error('InviteDetails.onMessage','Ошибка',err) end
  end

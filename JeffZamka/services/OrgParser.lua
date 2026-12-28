@@ -22,38 +22,14 @@ function P.online(title)
 end
 function P.menuIndex(style,title,body,kind)
  if not P.balance(title) or (style~=2 and style~=4 and style~=5) then return end
-
- local patterns={
-  slots='^%[%d+%]%s*посмотреть свободные вакансии',
-  salary='^%[%d+%]%s*изменить зарплат',
-  members='^%[%d+%]%s*управление членами организации'
- }
-
- local pattern=patterns[kind]
- if not pattern then return end
-
+ local index=kind=='slots' and 2 or 5
+ local lines={}
+ for line in ((body or '')..'\n'):gmatch('([^\n]*)\n') do lines[#lines+1]=lower(P.clean(line)) end
  local first=style==5 and 2 or 1
- local i=0
- local found=nil
- local verified=false
-
- for line in ((body or '')..'\n'):gmatch('([^\n]*)\n') do
-  i=i+1
-  local row=lower(P.clean(line))
-
-  if i>=first then
-   if row:match('^%[%d+%]%s*пригласить в организацию') then
-    verified=true
-   end
-
-   if row:match(pattern) then
-    if found~=nil then return end
-    found=i-first
-   end
-  end
- end
-
- if verified then return found end
+ local row=lines[first+index] or ''
+ if not (lines[first] or ''):match('^%[1%]%s*пригласить в организацию') then return end
+ if index==2 and row:match('^%[3%]%s*посмотреть свободные вакансии') then return index end
+ if index==5 and row:match('^%[6%]%s*изменить зарплат') then return index end
 end
 local function rank(line)
  local num,rest=line:match('^%[(%d+)%]%s*(.+)$')

@@ -1,7 +1,7 @@
 -- Local outbox. Each acceptance and each payment has a stable proof ID.
 local U=require 'JeffZamka.core.Util'
 local L={};L.__index=L
-local function say(s) sampAddChatMessage('[Jeff] '..s,0x80EFD5) end
+local say=require('JeffZamka.services.Notices').say
 local function key(s) return s.body.id:sub(1,8) end
 function L.new(app)
  local path=app.storage.root..'sales15.json'
@@ -92,7 +92,8 @@ function L:trim()
 end
 function L:record(j)
  local b={id=U.uuid(),action='sale_save',deputy=j.me,kind=j.kind,player=j.nick,player_id=j.id,rank_no=j.rank,
-  agreed=j.total or 0,system_paid=j.system or 0,percent=j.percent or 0,days=j.days,visa_deposit=j.deposit or false,
+  rule_rev=j.rule_rev,upgraded=j.upgraded,credit=j.credit,left_days=j.left_days,
+  previous_rank=j.previous_rank,recovery=j.recovery,agreed=j.total or 0,system_paid=j.system or 0,percent=j.percent or 0,days=j.days,visa_deposit=j.deposit or false,
   epoch=U.serverTime and U.serverTime() or os.time()}
  local s={owner=j.owner,body=b,payments={}}
  table.insert(self.items,1,s)

@@ -32,7 +32,7 @@ function F:start(r)
  end
  local n=tonumber(r.arg)
  if r.key~='setfrank' or not n or n<1 or n>99 or n%1~=0 then return say('Проверьте номер ранга.') end
- t.rank=n;self.task=t
+ t.rank=n;t.price=r.plan and r.plan.familyPrice;self.task=t
  if sampSendChat('/setfrank '..t.id..' '..n)==false then return self:stop('Команда не отправлена.') end
 end
 function F:onMessage(raw)
@@ -57,6 +57,9 @@ function F:update()
  if not t.ready or os.time()<t.ready or sampIsChatInputActive() or sampIsDialogActive()
   or self.app.dialogs.job or self.app.sales.job or (isPauseMenuActive and isPauseMenuActive()) then return end
  self.task=nil
- if sampSendChat(t.message)==false then say('Не удалось отправить сообщение в /fam.') end
+ self.app.botSend=true
+ local ok=sampSendChat(t.message)
+ self.app.botSend=nil
+ if ok==false then say('Не удалось отправить сообщение в /fam.') end
 end
 return F

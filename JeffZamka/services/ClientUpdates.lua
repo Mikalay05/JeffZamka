@@ -35,7 +35,8 @@ end
 function C:busy()
  local a=self.app
  local d=a.logger.details
- return (a.access and (a.access.busy or a.access.lookup or a.access.form)) or a.sales.job or a.sales.after or a.sales.watching or a.ledger.busy or a.ledger.shots[1]
+ return (a.desk and (a.desk.reports.export or a.desk.binder.pending or a.desk.binder.job or a.desk.binder.form))
+  or (a.access and (a.access.busy or a.access.lookup or a.access.form)) or a.sales.job or a.sales.after or a.sales.watching or a.ledger.busy or a.ledger.shots[1]
   or a.dialogs.job or a.family.task or d.pending or (d.waiting and d.waiting[1])
   or a.reference.job or a.reference.checking or a.reference.queue[1] or a.window.panel.open[0]
   or a.window.panel.deferred or a.reload or (a.piar and (next(a.piar.running) or a.piar.number or (a.piar.sync and a.piar.sync.busy)))

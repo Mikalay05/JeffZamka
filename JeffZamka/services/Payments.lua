@@ -2,7 +2,7 @@
 local T=require 'JeffZamka.services.TradeParser'
 local Menu=require 'JeffZamka.services.FamilyMenu'
 local Pay={};Pay.__index=Pay
-local function say(s) sampAddChatMessage('[Jeff] '..s,0x80EFD5) end
+local say=require('JeffZamka.services.Notices').say
 local function fmt(n)
  return (string.format('%.0f',n):reverse():gsub('(%d%d%d)','%1 '):reverse():gsub('^ ',''))
 end
@@ -163,6 +163,7 @@ function Pay:shortcut()
  local n=self.l.notice
  if not n or n.expires<=os.time() then self.l.notice=nil;self.keyDown=nil;self.keyNotice=nil;return end
  if type(isKeyDown)~='function' or n.share<=0 then return end
+ local desk=self.sales.app.desk;if desk and desk.side and desk.side[0] then self.keyDown=nil;self.keyNotice=nil;return end
  local down=isKeyDown(0x12) and isKeyDown(0x50)
  local pressed=down and self.keyDown==false and self.keyNotice==n
  self.keyDown=not not down;self.keyNotice=n

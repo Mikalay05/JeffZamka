@@ -39,6 +39,15 @@ local function editor(w,a,e)
  local function send(x) x.op='edit';w.app:push('piar',x) end
  w:heading(d.index and 'Фраза '..d.index or 'Новая фраза')
  label('Одна строка. Вставьте {phone} на месте номера телефона.')
+ label('Показывать, только если свободен ранг. Без свежих данных фраза пропускается.')
+ local mark=read(d.text):match('^%s*{slot([1-9])}')
+ for n=0,9 do
+  if n>0 then I.SameLine() end
+  if w:tab(n==0 and 'Всегда' or tostring(n),'mask'..n,'mask'..(mark or '0'),n==0 and 85 or 49) then
+   local clean=read(d.text):gsub('^%s*{slot[1-9]}%s*','')
+   if #clean<496 then d.text=buffer(512,(n==0 and '' or '{slot'..n..'} ')..clean) end
+  end
+ end
  field('##adtext',d.text,-1)
  local text=read(d.text)
  if d.previous~=text or d.phone~=a:phone() then

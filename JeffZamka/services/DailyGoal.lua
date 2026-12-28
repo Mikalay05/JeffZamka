@@ -55,7 +55,12 @@ function G.draw(w)
  local width,height=getScreenResolution()
  local f=i.WindowFlags
  local ww=n and 425 or 275
- i.SetNextWindowPos(i.ImVec2(math.max(0,width-ww-18),math.max(0,height-(n and 197 or 107))),i.Cond.Always)
+ local s=w.settings
+ local x=math.max(0,width-ww);local y=math.max(0,height-(n and 128 or 41))
+ local function at(v,space,margin)
+  return tonumber(v) and math.floor(math.max(0,math.min(100,tonumber(v)))*space/100) or math.max(0,space-margin)
+ end
+ i.SetNextWindowPos(i.ImVec2(at(s.goalX,x,18),at(s.goalY,y,66)),i.Cond.Always)
  i.SetNextWindowSize(i.ImVec2(ww,n and 128 or 41),i.Cond.Always)
  local visible=i.Begin('##JeffGoal',nil,f.NoTitleBar+f.NoResize+f.NoMove+f.NoInputs+f.NoSavedSettings+f.NoFocusOnAppearing)
  local ok,err=pcall(function()

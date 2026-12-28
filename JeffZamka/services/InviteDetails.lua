@@ -31,8 +31,8 @@ local function nickMatches(id,nick)
  local ok,name=pcall(sampGetPlayerNickname,id)
  return ok and type(name)=='string' and name:lower()==nick:lower()
 end
-function Details.location(id,nick)
- if not nickMatches(id,nick) then return nil end
+function Details.location(id,nick,bound)
+ if not nickMatches(id,nick) and not (ownId()==id and bound and bound:lower()==nick:lower()) then return end
  local ped,source
  if ownId()==id then ped=PLAYER_PED;source='inviter_self'
  else
@@ -40,8 +40,11 @@ function Details.location(id,nick)
   if ok and found then ped=handle;source='inviter_streamed' end
  end
  if not ped or not doesCharExist(ped) then return nil end
- local x,y,z=getCharCoordinates(ped)
+ local found,x,y,z=pcall(getCharCoordinates,ped)
+ if not found then return nil end
+ x,y,z=tonumber(x),tonumber(y),tonumber(z)
  if type(x)~='number' or type(y)~='number' or type(z)~='number' or x~=x or y~=y or z~=z then return nil end
+ if math.abs(x)>100000 or math.abs(y)>100000 or math.abs(z)>100000 or (x==0 and y==0 and z==0) then return end
  local result={x=x,y=y,z=z,position_source=source}
  if source=='inviter_self' then
   if type(getActiveInterior)=='function' then
@@ -58,11 +61,11 @@ function Details.location(id,nick)
   ok,key=pcall(getNameOfInfoZone,x,y,0.0)
  end
  if ok and type(key)=='string' and key~='' then
-  result.zone_key=U.utf(key)
+  if key:match('^[%w_%- ]+$') then result.zone_key=key end
   -- Server resolves the area by coordinates. Never transcode GXT glyphs.
   if key:match('^[%w_%- ]+$') then result.zone=key end
  end
- require('JeffZamka.services.Places').apply(result)
+ pcall(function()require('JeffZamka.services.Places').apply(result)end)
  return result
 end
 function Details:prepare(item,s)
@@ -70,7 +73,7 @@ function Details:prepare(item,s)
  if not inviter then return end
  inviterId,playerId=tonumber(inviterId),tonumber(playerId)
  item.invite_details={level_lookup_status='not_requested'}
- local ok,location=pcall(Details.location,inviterId,inviter)
+ local ok,location=pcall(Details.location,inviterId,inviter,self.queue.auth.gameNick)
  if ok and location then
   for k,v in pairs(location) do item.invite_details[k]=v end
   self.debug:trace('InviteDetails','POSITION',string.format('%s %.2f %.2f %.2f',location.position_source,location.x,location.y,location.z)..' zone='..tostring(location.zone_key))

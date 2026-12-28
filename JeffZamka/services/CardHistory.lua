@@ -23,6 +23,11 @@ local function formatRow(row,id,nick)
  if y then stamp=d..'.'..m..'.'..y..'  '..t else stamp=stamp:sub(1,16) end
  local n=tonumber(row.signed_amount) or tonumber(row.amount)
  local rank=tonumber(row.rank_after)
+ if type(row.deal)=='table' then
+  local d=row.deal;rank=d.rank;actor=d.deputy;n=d.agreed
+  title=require('JeffZamka.services.Reports').kind(d.kind)..' / '..d.days..' дн.'
+  actor=actor..' | Система '..formatMoney(d.system_paid)
+ end
  if rank then title=title..'  ['..rank..']' end
  if n then title=title..'  '..formatMoney(n) end
  local reason=U.present(row.reason):gsub('[%c]',' ')

@@ -2,7 +2,8 @@ local U=require 'JeffZamka.core.Util'
 local P=require 'JeffZamka.services.OrgParser'
 local T=require 'JeffZamka.services.TradeParser'
 local S={};S.__index=S
-local function say(s) sampAddChatMessage('[Jeff] '..s,0x80EFD5) end
+local say=require('JeffZamka.services.Notices').say
+local function needsTag(j) return j.rank==6 and (j.kind=='discount' or j.kind=='loyal') end
 local function player(id)
  if id and id>=0 and id<=1003 and sampIsPlayerConnected(id) then return sampGetPlayerNickname(id) end
 end
@@ -64,7 +65,8 @@ function S:access()
  if not name or name:lower()~=(a.gameNick or ''):lower() then return say('Проверьте привязку игрового ника в /famdb.') end
  return {me=name,myId=id,gen=a.generation,owner=a.id}
 end
-function S:start(key,arg,buyerPlan)
+function S:start(key,arg,buyerPlan,restore)
+ if key=='sellrank' or key=='srank' or key=='sell' then key='sr' end
  local a=self.app.auth
  if key=='jcancel' then
   if self.app.family then self.app.family:stop() end
@@ -125,7 +127,7 @@ function S:start(key,arg,buyerPlan)
    self.ledger:noticeFor(task.sale,'Платёж в очереди. /jcancel - отмена')
    return say('Платёж запущу после обработки сделки. /jcancel - остановить.')
   end
-  if task and task.job.kind=='discount' and not task.tagged then return say('Дождитесь установки тега.') end
+  if task and needsTag(task.job) and not task.tagged then return say('Дождитесь установки тега.') end
   return self.payments:begin(j,key,arg)
  end
  if key=='avtopayfam' or key=='togglefreerank' then
@@ -138,6 +140,13 @@ function S:start(key,arg,buyerPlan)
   if field=='autoPayConfirmed' and self.app.window.autopay then self.app.window.autopay[0]=self.cfg[field] end
   return say(key..' '..((key=='avtopayfam' and self.cfg.autoPayConfirmed or key=='togglefreerank' and not self.cfg.noFree) and 'ВКЛ' or 'ВЫКЛ'))
  end
+ local terms=self.app.terms
+ if terms and (key=='sr' or key=='jrent' or key=='freeinv' or key=='jrenew' or key=='jdiscount') then
+  if not terms:fresh() then terms.next=0;return say('Обновляем прайс из БД. Повторите после загрузки.') end
+  if restore and restore.rev and restore.rev~=terms.rev then return say('Цена изменилась. Проверьте новую сумму.') end
+  j.rule_rev=terms.rev
+ end
+ if restore then j.previous_rank=restore.rank;j.recovery=restore.reason end
  local args={}
  for word in arg:gmatch('%S+') do args[#args+1]=word end
  if key=='collect_vize' and #args==0 and self.revoke and player(self.revoke.id)==self.revoke.nick then args[1]=tostring(self.revoke.id) end
@@ -151,6 +160,11 @@ function S:start(key,arg,buyerPlan)
   local reason=key=='uninvsr' and 'Покупка ранга' or 'Аренда'..(rank and ' (Возврат на '..rank..')' or '')
   return sampSendChat('/uninvite '..j.id..' '..reason)
  end
+ if key=='jrestore' then
+  if not j.previous_rank or not j.recovery or not valid(rank,1,10) then return say('Укажите ранг и причину восстановления.') end
+  j.kind='reissue';j.rank=rank
+  return self:command(j,'invite','/invite '..j.id)
+ end
  if key=='rrank' then
   if #args~=2 or not valid(rank,1,6) then return say('/rrank ID ранг (1-6)') end
   j.kind='reissue';j.rank=rank
@@ -158,7 +172,7 @@ function S:start(key,arg,buyerPlan)
  end
  if key=='freeinv' then
   if self.cfg.noFree or #args~=1 then return say('Проверьте /togglefreerank и /freeinv ID') end
-  j.kind='free';j.rank=self.cfg.freeRank or 2
+  j.kind='free';j.rank=terms and terms.policy.free_rank or 2
   return self:command(j,'invite','/invite '..j.id)
  end
  if key=='svc' or key=='collect_vize' then
@@ -167,7 +181,7 @@ function S:start(key,arg,buyerPlan)
   j.deposit=args[2]=='1';j.total=10000000
   return self:command(j,'root','/lmenu')
  end
- j.percent=self.cfg.sharePercent or 50
+ j.percent=terms and terms.policy.pct or 50
  j.buyerPlan=buyerPlan
  if key=='jrenew' or key=='jdiscount' then
   j.kind=key=='jdiscount' and 'loyal' or 'renew'
@@ -185,12 +199,31 @@ function S:start(key,arg,buyerPlan)
  if #args>4 or not valid(j.rank,1,10) or not valid(j.days,1,3660) or not j.total or (args[4] and not tonumber(args[4])) then
   return say('/sr ID ранг сумма [дни] или /jrent ID ранг сумма [дни]')
  end
+ if terms then
+  local mode=j.kind=='rent' and 'rent' or 'buy'
+  local v=terms.policy.ranks[rank]
+  if not v or not v[mode..'_on'] then return say('Эта продажа отключена в прайсе.') end
+  if restore and (restore.upgrade or restore.quoted) then
+   if restore.upgrade and mode=='rent' then
+    local old=terms.previous
+    if not old or old.untilTime<os.time() or old.id~=j.id or old.nick~=j.nick or old.source~=mode or old.rank~=restore.rank or old.days~=restore.left then
+     return say('Обновите срок через /members. Условия не подтверждены.')
+    end
+   end
+   local q,why=terms:quote(mode,j.rank,j.days,restore.upgrade,restore.rank,restore.source,restore.left)
+   if not q or q.days~=j.days or q.total~=j.total then return say(why or 'Изменились условия. Пересчитайте стоимость.') end
+   j.upgraded=restore.upgrade;j.quoted=true;j.credit=q.credit;j.left_days=q.left
+  end
+ end
  self:command(j,'root','/lmenu')
 end
 function S:card(j,row,id,style,title,body)
  local name=P.clean(title):match('^([%w_]+)%s*|')
  if not name or name:lower()~=j.nick:lower() or not row.rankNumber or not self:valid(j) then return say('Проверьте карточку игрока.') end
- if j.kind=='loyal' and P.lower(row.tag or '')~=P.lower(self:tag()) then return say('У игрока нет тега скидки. Продление отменено.') end
+ if j.kind=='loyal' then
+  if row.rankNumber>6 or row.rankNumber<1 then return say('Льготное продление доступно для рангов 1-6.') end
+  if row.rankNumber==6 and P.lower(row.tag or '')~=P.lower(self:tag()) then return say('У 6-го ранга нет тега вечной скидки. Продление отменено.') end
+ end
  j.rank=row.rankNumber
  local i=T.index(style,body,function(s)return s:find('продлить купленный ранг',1,true)end)
  if not i then return say('Продление недоступно.') end
@@ -301,13 +334,13 @@ function S:onDialog(id,style,title,raw)
  elseif phase=='visaMenu' and t:find('разрешения на поездки в vice city',1,true) then
   return self:choose(j,id,style,raw,function(s)
    if j.kind=='visa' then return s:find('выдать',1,true) or s:find('выдача',1,true) end
-   return s:find('изъя',1,true) or s:find('забра',1,true) or s:find('отозв',1,true)
+   return s:find('изъя',1,true) or s:find('забра',1,true) or s:find('отозв',1,true) or s:find('отзыв',1,true)
   end,'visaId')
  elseif phase=='visaId' and style==1 and t:find('vice city',1,true) then
   if j.kind=='visa' and t:find('выдач',1,true) then return self:answer(j,id,0,tostring(j.id),'visaDone') end
-  if j.kind=='revoke' and (t:find('изъя',1,true) or t:find('отзыв',1,true)) then
-   say('Проверьте отзыв для '..j.nick..' ID '..j.id..' и введите ID вручную.')
-   return self:stop()
+  if j.kind=='revoke' and (t:find('изъя',1,true) or t:find('отзыв',1,true) or t:find('забра',1,true) or t:find('отозв',1,true)) then
+   if not self:valid(j) then return self:stop('Игрок сменился.') end
+   return self:answer(j,id,0,tostring(j.id),'revokeDone')
   end
  elseif phase=='pay' and style==1 and t:find('пополнение денег на складе семьи',1,true) then
   if not j.sentAt then return self:stop('Запрос меню не отправлен.') end
@@ -316,6 +349,7 @@ function S:onDialog(id,style,title,raw)
  self:stop('Неожиданное окно ('..phase..', ID '..id..', стиль '..style..'): '..P.clean(title):sub(1,54))
 end
 function S:accepted(j)
+ if j.kind=='free' or j.kind=='reissue' or j.kind=='discount' or j.kind=='rent' then require('JeffZamka.services.TimeMark').schedule(self.app) end
  self.job=nil
  local s=self.ledger:record(j)
  self.payments:recordSale(j,s)
@@ -364,14 +398,14 @@ function S:afterSale()
  local task=self.after
  if not task or os.time()<task.at then return end
  local j=task.job
- if (not task.tagged and j.kind=='discount' and not self:valid(j)) or os.time()>task.untilTime or self.app.auth.generation~=j.gen then
+ if (not task.tagged and needsTag(j) and not self:valid(j)) or os.time()>task.untilTime or self.app.auth.generation~=j.gen then
   self.after=nil
   if task.waitPay then say('Платёж не отправлен. Проверьте сделку и повторите /jpay.') end
-  if j.kind=='discount' and not task.tagged then say('Тег не отправлен. Проверьте игрока вручную.') end
+  if needsTag(j) and not task.tagged then say('Тег не отправлен. Проверьте игрока вручную.') end
   return
  end
- if self.job or self.d.job or self.d.details.pending or sampIsChatInputActive() or sampIsDialogActive() then return end
- if j.kind=='discount' and not task.tagged then
+ if self.job or self.d.job or self.d.details.pending or sampIsChatInputActive() or sampIsDialogActive() or (self.app.desk and self.app.desk.side and self.app.desk.side[0]) then return end
+ if needsTag(j) and not task.tagged then
   task.tagged=true;task.at=os.time()+2
   sampSendChat('/settag '..j.id..' '..self:tag())
   say('Запрошена установка тега. Проверьте результат в /members.')
@@ -413,7 +447,8 @@ function S:update()
   if sampIsDialogActive() then return self:stop('Открыт другой диалог.') end
   local r=j.reply;j.reply=nil
   if j.phase=='paid' and not self.payments:prepare(j) then return self:stop('Сумма изменилась или не записана. Платёж отменён.') end
-  if sampSendDialogResponse(unpack(r))==false then self:stop('Не удалось подтвердить отправку. Проверьте чат.') end
+  if sampSendDialogResponse(unpack(r))==false then self:stop('Не удалось подтвердить отправку. Проверьте чат.')
+  elseif j.phase=='revokeDone' then self:stop('Запрошен отзыв визы у '..j.nick..'. Проверьте ответ игры.') end
  end
 end
 return S

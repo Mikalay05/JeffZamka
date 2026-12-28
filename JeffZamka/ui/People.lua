@@ -44,11 +44,11 @@ function P.request(w)
  end
 end
 local roles={{'org','Организация'},{'family','Семья'},{'leader','Лидер организации'},{'audit','Аудит запросов'},
- {'editor','Редактор пиара'},{'sales','Все продажи'}}
+ {'editor','Редактор пиара'},{'sales','Все продажи'},{'bot','Бот / служебный аккаунт'}}
 local function form(w,r)
  local a=w.app.access
  r=r or {org=true,identity=true}
- local f={r=r,nick=buf(25,r.nick),name=buf(166,r.name),uid=buf(16,r.uid),flags={},allow={}}
+ local f={r=r,appointed=buf(12,r.appointed),tg=buf(17,r.tg),nick=buf(25,r.nick),name=buf(166,r.name),uid=buf(16,r.uid),flags={},allow={}}
  for _,pair in ipairs(roles) do f.flags[pair[1]]=I.new.bool(r[pair[1]]==true) end
  local denied={}
  if type(r.disabled)=='table' then for _,k in ipairs(r.disabled) do denied[k]=true end end
@@ -67,7 +67,8 @@ end
 local function values(f,admin)
  local r=f.r
  local b={op=r.id and 'edit' or 'add',id=r.id,rev=r.rev,disabled=setmetatable({},{__jsontype='array'})}
- if r.identity then b.nick=read(f.nick);b.name=read(f.name);b.uid=read(f.uid) end
+ if admin then b.tg=read(f.tg) end
+ if r.identity then b.appointed=read(f.appointed);b.nick=read(f.nick);b.name=read(f.name);b.uid=read(f.uid) end
  for _,pair in ipairs(roles) do local k=pair[1];if admin or k=='org' then b[k]=f.flags[k][0] end end
  for _,j in ipairs(journals(admin)) do if not f.allow[j[1]][0] then b.disabled[#b.disabled+1]=j[1] end end
  return b
@@ -80,6 +81,11 @@ local function profile(w,a,admin)
   txt('Игровой ник');I.SameLine(195);input('nick',f.nick,260)
   txt('Псевдоним');I.SameLine(195);input('alias',f.name,260)
   txt('Игровой UID из /id');I.SameLine(195);input('uid',f.uid,145)
+  txt('Назначен');I.SameLine(195);input('appointed',f.appointed,145);I.SameLine();badge(w,'ГГГГ-ММ-ДД')
+  if admin then
+   txt('Telegram ID');I.SameLine(195);input('telegram',f.tg,202)
+   badge(w,'Числовой ID из /start. Вводите после сверки личности. Пусто - снять привязку.','warning')
+  end
   if r.id then badge(w,'Смена ника или ранее привязанного UID отзывает старый токен.','warning') end
   if not r.id and admin then badge(w,'Назначение лидера или аудит дают расширенные права. Сверьте игровой UID.') end
  else raw(U.present(r.nick)..'  /  '..U.present(r.name));badge(w,'Доступны только права организации.') end
@@ -190,7 +196,9 @@ function P.draw(w)
  w:heading(admin and 'Пользователи   /   Администратор БД' or 'Пользователи   /   Лидер организации')
  if a.busy then return badge(w,'Запрос к серверу...','accent') end
  if a.flash and os.time()<a.flashUntil then badge(w,a.flash,'positive') end
- for i,pair in ipairs({{'list','Состав'},{'inbox','Заявки'},{'log','Аудит доступа'}}) do
+ local tabs={{'list','Состав'},{'inbox','Заявки'},{'log','Аудит доступа'}}
+ if admin then tabs[4]={'missed','Без привязки'} end
+ for i,pair in ipairs(tabs) do
   if i>1 then I.SameLine() end
   if w:tab(pair[2],pair[1]..'##people',a.tab..'##people',172) then browse(w,pair[1]) end
  end
@@ -201,17 +209,35 @@ function P.draw(w)
  end
  if btn(a.tab=='inbox' and 'Обновить заявки' or 'Найти / обновить',176) then browse(w,a.tab) end
  if a.tab=='list' then I.SameLine();if btn('+ Новый зам',156) then form(w) end end
+ if a.tab=='inbox' and admin then badge(w,'Нет запроса? Сверьте ник, игровой UID и роль на вкладке «Без привязки».') end
+ if a.tab=='missed' then
+  badge(w,'Попытки входа без совпадения. Сначала сверьте UID через /id. После правки нужен новый запрос.','warning')
+ end
  if a.tab=='log' then badge(w,'Время МСК. Нажмите на дату для подробностей.') end
  if not admin and a.tab=='inbox' then badge(w,'Общие и привилегированные учётные записи подтверждает администратор.') end
  for _,r in ipairs(a.items) do
   I.Separator()
+  if a.tab=='list' then badge(w,(r.bot and 'Служебный / ' or '')..(U.present(r.version)~='' and ('v'..r.version..'    вход '..U.present(r.last_auth)) or 'Версия ещё не зарегистрирована'),'accent') end
   if a.tab=='inbox' then requestRow(w,a,r)
+  elseif a.tab=='missed' then
+   raw(r.stamp..'    '..r.nick..'    UID '..r.uid..'      '..r.reason)
+   if U.present(r.member)=='' then
+    if btn('Создать после проверки##miss'..r.id,240) then form(w,{identity=true,nick=r.nick,uid=r.uid,org=true}) end
+   else
+    if btn('Найти запись #'..r.member..'##miss'..r.id,217) then
+     w.peopleFields.q=buf(128,'#'..r.member)
+     w.app:push('access',{op='browse',gen=w.app.auth.generation,tab='list',query='#'..r.member}) end
+   end
   elseif a.tab=='log' then audit(w,a,r)
   else
    if r.editable then
     if btn('Изменить##user'..r.id,115) then form(w,r) end
    else badge(w,r.self and 'Вы' or 'Просмотр') end
    I.SameLine(130);raw('#'..r.id..'   '..r.name..'   /   '..U.present(r.nick)..'    UID '..U.present(r.uid))
+   if U.present(r.appointed)~='' then badge(w,'Назначен '..r.appointed..'    /    Стаж '..tostring(r.tenure)..' дн.') end
+   if admin and U.present(r.tg)~='' then
+    if btn('Telegram  '..r.tg..'##tg'..r.id,217) then w.app.desk:push('link','tg://user?id='..r.tg) end
+   end
    local state=r.blocked and 'Блокировка' or (r.active==true and 'Токен активен' or (r.active==false and 'Без токена' or ''))
    badge(w,(r.org and 'Организация' or 'Организация выкл.')..(r.family and '   /   Семья' or '')..
      (r.leader and '   /   Лидер' or '')..(r.manager and '   /   Админ БД' or '')..'    '..state,r.active and 'positive' or 'muted')

@@ -9,6 +9,8 @@ local function topical(body)
  for _,word in ipairs({' jeff ',' jefferson ',' джефф ',' джеф ',' джефферсон',' джеферсон',' cappello ',' capello ',' каппелло ',' капелло ',' каппело ',' капело '}) do
   if s:find(word,1,true) then return true end
  end
+ local offer=s:find(' продаем ранг',1,true) or s:find(' продаём ранг',1,true) or s:find(' продам ранг',1,true) or s:find(' аренда ранг',1,true)
+ if offer and (s:find(' зп ',1,true) or s:find(' зарплат',1,true) or s:find(' больниц',1,true)) then return true end
  -- A bare "5 ранг" also appears in unrelated factions.
  return ALLOW_GENERIC_HOSPITAL and s:find(' больниц') and (s:find(' 5 ранг') or s:find(' ранг 5 ')) and
    (s:find(' инвайт') or s:find(' набор') or s:find(' приму') or s:find(' продам'))
@@ -22,6 +24,12 @@ local function adHeader(prefix,suffix)
 end
 function P.classify(line,nick,id)
  local s=line:gsub('{%x+}',''):match('^%s*(.-)%s*$')
+ s=s:gsub('^%[%d%d:%d%d:%d%d%]%s*','')
+ local adNick,adId,adBody=s:match('^:[uU]1[fF][cC]2[bB]:%s*([%w_]+)%[(%d+)%]%s*:[uU]%x%x%x%x:?%s*:%s*(.+)$')
+ if adNick then
+  if adNick:lower()==nick:lower() and tonumber(adId)==id and topical(adBody) then return 'vr' end
+  return
+ end
  local header,body=s:match('^([^:]+):%s*(.+)$')
  if not header or not body:find('%S') then return end
  local prefix,author,number,tail=header:match('^(.-)([A-Za-z0-9_]+)%[(%d+)%]%s*(.-)%s*$')
@@ -32,4 +40,5 @@ function P.classify(line,nick,id)
  end
  if adHeader(prefix,tail) and topical(body) then return 'vr' end
 end
+P.topical=topical
 return P

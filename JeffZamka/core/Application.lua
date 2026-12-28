@@ -13,7 +13,7 @@ function Application:initialize()
  self.storage=Storage.new();local ok,err=self.storage:initialize();if not ok then print('[JEFF] Storage: '..tostring(err));return false end
  self.debug=self.storage.debug;self.debug:trace('Application.initialize','Запуск пассивного логгера и журналов V13')
  math.randomseed(os.time()+math.floor(os.clock()*1000000))
- self.http=Http.new(self.storage);self.auth=Auth.new(self.storage,self.http);self.queue=Queue.new(self.storage,self.http,self.auth)
+ self.http=Http.new(self.storage);self.auth=Auth.new(self.storage,self.http);self.auth.version=self.version;self.queue=Queue.new(self.storage,self.http,self.auth)
  self.logger=EventLogger.new(self.queue,self.debug);self.journals=Journals.new(self.auth,self.http,self.debug);self.window=Window.new(self)
  local loaded,obj=pcall(function() return require('JeffZamka.services.Activity').new(self) end)
  if loaded then self.activity=obj else self.debug:error('Activity.new','Ошибка',obj) end
@@ -23,6 +23,7 @@ function Application:initialize()
  self.family=require('JeffZamka.services.FamilyActions').new(self)
  local good,service=pcall(function() return require('JeffZamka.services.AutoPiar').new(self) end)
  if good then self.piar=service;service.sync=require('JeffZamka.services.PiarSync').new(service) else self.debug:error('Piar.new','Ошибка',service) end
+ self.desk=require('JeffZamka.services.Desk').new(self)
  self.access=require('JeffZamka.services.Access').new(self)
  self.updates=require('JeffZamka.services.ClientUpdates').new(self)
  self.generation=self.auth.generation;self:registerEvents();self:registerCommands();self.window:register();return true
@@ -32,7 +33,11 @@ function Application:registerEvents()
  addEventHandler('onSendPacket',function(id,bs)
   if id==220 and self.sales.job then FamilyMenu.observe(self.sales.job,id,bs) end
  end)
+ self.desk:register(sampev)
  sampev.onServerMessage=function(color,text)
+  pcall(require('JeffZamka.services.TimeMark').observe,self,text)
+  local deskOk,deskWhy=pcall(self.desk.observe,self.desk,text)
+  if not deskOk then self.debug:error('Desk.message','Ошибка разбора события',deskWhy) end
   if self.access and self.access.lookup then pcall(self.access.onMessage,self.access,text) end
   if self.reference then pcall(self.reference.saleMessage,self.reference,text) end
   if self.piar and self.piar.number then pcall(self.piar.message,self.piar,text) end
@@ -55,6 +60,7 @@ function Application:registerEvents()
    if not ok then self.debug:error('Activity.onMessage','Ошибка',err) end
   end
   local ok,err=pcall(self.logger.onMessage,self.logger,color,text);if not ok then self.debug:error('EventLogger.onMessage','Ошибка',err) end
+  if deskOk and self.auth.ok and self.auth.connected and self.desk.chat:suppress(text) then return false end
  end
  sampev.onSendDialogResponse=function(id,button)
   local j=self.sales.job
@@ -64,9 +70,15 @@ function Application:registerEvents()
   end
  end
  sampev.onShowDialog=function(id,style,title,b1,b2,text)
+  if self.desk.chat.pay then
+   local ok,res=pcall(self.desk.chat.dialog,self.desk.chat,id,b1,text,b2,title,style)
+   if not ok then self.desk.chat.pay=nil;self.debug:error('Chat.dialog','Ошибка',res)
+   elseif res==false then return false end
+  end
   if self.piar and self.piar.vr then
-   local ok,res=pcall(self.piar.dialog,self.piar,id,b1,text)
-   if ok and res==false then return false end
+   local ok,res=pcall(self.piar.dialog,self.piar,id,b1,text,b2,title,style)
+   if not ok then self.piar.vr=nil;self.debug:error('AutoPiar.dialog','Ошибка',res)
+   elseif res==false then return false end
   end
   if self.sales.job then
    local good,result=pcall(self.sales.onDialog,self.sales,id,style,title,text)
@@ -114,7 +126,8 @@ end
 function Application:push(kind,data) self.intents[#self.intents+1]={kind=kind,data=data} end
 function Application:processIntent(i)
  self.debug:trace('Application.processIntent','Действие интерфейса',i.kind)
- if i.kind=='access' and self.access then self.access:command(i.data)
+ if i.kind=='desk' then self.desk:dispatch(i.data)
+ elseif i.kind=='access' and self.access then self.access:command(i.data)
  elseif i.kind=='clientUpdate' and self.updates then self.updates:command(i.data)
  elseif i.kind=='login' then self.auth:login(i.data)
  elseif i.kind=='search' then self.journals:load(i.data.id,i.data.filters,i.data.offset)
@@ -148,17 +161,17 @@ function Application:processIntent(i)
   elseif type(require('mimgui').SetClipboardText)=='function' then require('mimgui').SetClipboardText(i.data) end
  elseif i.kind=='salesSettings' then
   local t=i.data
-  local pct,rank=tonumber(t.percent),tonumber(t.rank)
+
   local tag=require('encoding').UTF8:decode(t.tag,'CP1251')
-  if not pct or pct%1~=0 or pct<0 or pct>100 or not rank or rank%1~=0 or rank<1 or rank>6
-    or #tag>24 or not tag:match('^[%w_ А-Яа-яЁё%-]+$') then
-   self.window.tradeStatus='Проверьте процент (0-100), ранг (1-6) и тег (до 24 символов).';return
+  if #tag>24 or not tag:match('^[%w_ А-Яа-яЁё%-]+$') then
+   self.window.tradeStatus='Проверьте тег (до 24 символов).';return
   end
   local cfg=self.window.settings
   local nextCfg={}
   for k,v in pairs(cfg) do nextCfg[k]=v end
-  nextCfg.sharePercent=pct;nextCfg.freeRank=rank;nextCfg.discountTag=t.tag;nextCfg.autoUpload=t.upload;nextCfg.autoPayConfirmed=t.autopay==true
+  nextCfg.sharePercent=nil;nextCfg.freeRank=nil;nextCfg.discountTag=t.tag;nextCfg.autoUpload=t.upload;nextCfg.autoPayConfirmed=t.autopay==true
   if self.storage:saveJson(self.storage.settings,nextCfg) then
+   cfg.sharePercent=nil;cfg.freeRank=nil
    for k,v in pairs(nextCfg) do cfg[k]=v end
    self.window.tradeStatus='Сохранено'
   else self.window.tradeStatus='Ошибка записи' end
@@ -179,7 +192,7 @@ function Application:update()
   if not ok then self.access.lookup=nil;self.debug:error('Access','Ошибка проверки UID') end
  end
  self.http:update()
- if self.generation~=self.auth.generation then self.generation=self.auth.generation;self.journals:clear()
+ if self.generation~=self.auth.generation then self.generation=self.auth.generation;self.journals:clear();self.desk:reset()
   self.reference:clear();self.window.refSource=nil
   if self.access then self.access:clear() end
   self.window.groups={};self.window.showPolicy=false
@@ -199,6 +212,7 @@ function Application:update()
  end
  self.auth:update()
  if not isSampAvailable() or sampGetGamestate()~=3 then
+  if not self.desk.away then self.desk:reset();self.desk.away=true end
   if self.sales.job or self.sales.after or self.dialogs.job then self.sales:stop();self.sales.after=nil;self.dialogs:stop() end
   self.sales.watching=nil;self.ledger.notice=nil
   if self.activity then self.activity.last=nil;self.activity.current=nil end
@@ -217,6 +231,10 @@ function Application:update()
   if self.ledger.dirty and (self.ledger.defer or 0)<=os.time() then self.ledger:flush() end
   return
  end
+ self.desk.away=nil
+ if self.timePending then require('JeffZamka.services.TimeMark').tick(self) end
+ local tickOk,tickErr=pcall(self.desk.tick,self.desk)
+ if not tickOk then self.debug:error('Desk.update','Ошибка',tickErr);self.desk.binder:stop() end
  local panel=self.window.panel
  if self.auth.ok and self.auth.connected and (self.auth.roles.org or self.auth.roles.family) and not panel.keyError then
   local ok,err=pcall(panel.hotkey,panel)

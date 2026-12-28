@@ -119,6 +119,7 @@ function R:send(j)
  self.status[j.kind]='Сохранение в БД...'
  self:request(j,{action='reference_save',id=U.uuid(),kind=j.kind,rows=rows,total=j.total},function(data)
   self.remote[j.kind]=nil
+  if self.d.sales and self.d.sales.app and self.d.sales.app.desk then self.d.sales.app.desk.binder.nextSync=0 end
   self:finish(j,'БД: сохранено. '..(data.tg and R.message(data.tg) or 'TG: нет статуса, обновите сервер'))
  end)
 end

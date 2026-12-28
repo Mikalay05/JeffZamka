@@ -48,12 +48,12 @@ function Queue:update()
  local a=self.auth;if not a.ok or not a.connected or not a.canLog or a.checking or self.busy or not self.http:idle() or os.time()<self.nextSend then return end
  local index,item=self:find();if not item then self.nextSend=os.time()+1;return end
  local body={};for k,v in pairs(item) do if k:sub(1,1)~='_' and k~='operation_id' then body[k]=v end end
- body.action=item._level and 'invite_level' or 'event';self.busy=true;self.nextSend=os.time()+15;local token=a.token;local generation=a.generation
+ body.action=item._field and 'field_log' or item._level and 'invite_level' or 'event';self.busy=true;self.nextSend=os.time()+15;local token=a.token;local generation=a.generation
  self.http:request(token,body,function(code,data)
   self.busy=false;if generation==a.generation then a:observe(code,data) end
   if item._level and self.levelCallback then pcall(self.levelCallback,item,code,data) end
   if code>=200 and code<300 and data.success==true then table.remove(self.items,index);self.dirty=true;self.nextSend=0
-  elseif code==400 or code==422 or (code==403 and (item._level or data.error=='family_access_denied' or data.error=='organization_access_denied')) then
+  elseif code==400 or code==422 or (code==403 and (item._field or item._level or data.error=='family_access_denied' or data.error=='organization_access_denied')) then
    local f=io.open(self.storage.failed,'ab');if f then local ok=f:write(json.encode({event=item,error=data.error}),'\n');local closed=f:close();if ok and closed then table.remove(self.items,index);self.dirty=true end end
   end
  end)

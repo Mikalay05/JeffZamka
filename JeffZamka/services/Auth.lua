@@ -27,7 +27,7 @@ function Auth:accept(token,data)
  local id=tostring(data.user_id);local previous=self.permissions;local permissions={}
  for _,j in ipairs(data.journals) do permissions[j]=true end
  local changed=self.id~=id or self.token~=token or self.gameNick~=U.present(data.game_nick) or self.roles.org~=(data.roles or {}).org or self.roles.family~=(data.roles or {}).family or self.roles.leader~=(data.roles or {}).leader
- for _,role in ipairs({'admin','accessAdmin','salary'}) do
+ for _,role in ipairs({'admin','accessAdmin','salary','tracking','trackRev'}) do
   if self.roles[role]~=(data.roles or {})[role] then changed=true end
  end
  for j in pairs(previous) do if not permissions[j] then changed=true end end
@@ -37,12 +37,13 @@ function Auth:accept(token,data)
  self.ok=true;self.connected=true;self.status='Подключено'
  if self.storage:loadToken()~=token and not self.storage:saveToken(token) then self.status='Подключено, токен не сохранён' end
 end
-function Auth:login(token)
+function Auth:login(token,renew)
  self.debug:trace('Auth.login','Проверка токена (без вывода секрета)')
  if self.checking then return end;token=U.trim(token)
  if #token<32 or #token>256 then self.status='Некорректная длина токена';return end
+ if not renew or not self.session or self.token~=token then self.session=U.uuid() end
  self.checking=true;self.status='Проверка соединения...'
- self.http:request(token,{action='ping'},function(code,data)
+ self.http:request(token,{action='ping',version=self.version,session=self.session},function(code,data)
   self.checking=false;self.nextCheck=os.time()+60
   if code==200 and data.success==true and type(data.journals)=='table' and type(data.user_name)=='string' and U.present(data.user_id)~='' then self:accept(token,data)
   else
@@ -54,6 +55,6 @@ end
 function Auth:update()
  if self.checking or not self.http:idle() or os.time()<self.nextCheck then return end
  local token=self.ok and self.token or self.initial
- self.nextCheck=os.time()+60;if token~='' then self:login(token) end
+ self.nextCheck=os.time()+60;if token~='' then self:login(token,true) end
 end
 return Auth

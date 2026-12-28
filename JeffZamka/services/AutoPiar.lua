@@ -126,6 +126,8 @@ function A:line(k,text,preview)
   phone='0000000'
  end
  local expanded=text:gsub('{phone}',phone)
+ expanded=expanded:gsub('^%s*{slot[1-9]}%s*','')
+ if expanded=='' or expanded:find('{slot',1,true) then return nil,'Метка в начале фразы, пример {slot7} Набор на 7 ранг' end
  local ok,raw=pcall(utf.decode,utf,expanded,'CP1251')
  if not ok or not raw or U.utf(raw)~=expanded then return nil,'Игра не поддерживает часть символов' end
  local full='/'..k..' '..raw
@@ -216,19 +218,56 @@ function A:message(line)
  local nick,id,num=U.clean(line):match('^([%w_]+)%[(%d+)%]:%s*(%d+)%s*$')
  if nick and tonumber(id)==n.id and nick:lower()==n.owner:lower() then n.result=num end
 end
-function A:dialog(id,b1,body)
+-- Распознаёт окно оплаты рекламы. Возвращает 'ask' (Да/Нет) или 'pay' (Оплатить) и цену.
+function A.adDialog(b1,b2,body)
+ local P=require 'JeffZamka.services.OrgParser'
+ -- значки сервера вида :CASH: или :u1a2b: содержат цифры, убираем их до поиска цены
+ local function norm(s) return P.lower(P.clean((s or ''):gsub(':%a[%w_]*:',''))) end
+ local low=norm(body)
+ local line=low:match('стоимость рекламного сообщения[^:\n]*:([^\n]*)')
+ local num=line and line:match('%d[%d%. ,]*')
+ local amount=num and tonumber((num:gsub('%D','')))
+ local first=norm(b1)
+ if first=='да' and norm(b2)=='нет' and low:find('ваше сообщение является рекламой',1,true) and low:find('vip',1,true) then
+  return 'ask',amount
+ end
+ if first=='оплатить' and line then return 'pay',amount end
+end
+-- Последнее окно оплаты сохраняется для разбора, если что-то пойдёт не так
+function A:dump(id,b1,b2,style,title,body)
+ local st=self.app.storage
+ if st.write and st.root then
+  st:write(st.root..'vr_dialog.txt',table.concat({'id='..tostring(id),'style='..tostring(style),
+   'title='..tostring(title),'b1='..tostring(b1),'b2='..tostring(b2),tostring(body)},'\n'))
+ end
+end
+function A:dialog(id,b1,body,b2,title,style)
  local vr=self.vr
+ if not vr or self.owner~=self.app.auth.generation or not allowed(self.app.auth,'vr') or os.time()>=vr.expires or not self.running.vr then return end
+ local kind,amount=A.adDialog(b1,b2,body)
+ if kind=='ask' and require('JeffZamka.services.OrgParser').lower(U.clean(title or ''))~='информация' then return end
+ if not kind or (kind=='ask' and vr.asked) then return end
  self.vr=nil
- if not vr or self.owner~=self.app.auth.generation or not allowed(self.app.auth,'vr') or os.time()>=vr.expires or self:paymentLimit()==0 or not self.running.vr then return end
- if self.app.sales.job or self.app.dialogs.job or not U.clean(b1):match('^Оплатить$') then return end
- local raw=U.clean(body):gsub(':CASH:','$')
- local line=raw:match('Стоимость рекламного сообщения:([^\n]*)')
- local cost=line and U.trim(line):match('^%$?%s*(%d[%d%. ]*)%s*%$?%s*$')
- if not cost then return end
- local amount=tonumber((cost:gsub('[%. ]','')))
- if not amount or amount<=0 or amount>self:paymentLimit() then return end
- self.payment={id=id,expires=vr.expires,amount=amount}
- return false
+ self:dump(id,b1,b2,style,title,body)
+ local a=self.app
+ local limit=self:paymentLimit()
+ local function manual(why) self.status=why;say(why) end
+ if limit==0 then return manual('Автооплата выключена: поставьте галочку, укажите лимит и нажмите «Сохранить».') end
+ if not amount or amount<=0 then return manual('Не распознал цену. Пришлите файл JeffZamka/vr_dialog.txt') end
+ if amount>limit then return manual('Цена $'..amount..' выше лимита $'..limit..'.') end
+ if a.sales.job or a.dialogs.job or (a.window and (a.window.open[0] or (a.window.panel and a.window.panel.open[0]) or
+   (a.desk and a.desk.side and a.desk.side[0]))) or
+  (sampIsChatInputActive and sampIsChatInputActive()) or (isPauseMenuActive and isPauseMenuActive()) then
+  return manual('Открыто меню или чат: подтвердите оплату вручную.')
+ end
+ -- Only swallow this incoming dialog after the client actually accepted our response.
+ local sent,result=pcall(sampSendDialogResponse,id,1,0,'')
+ if sent and result~=false then
+  if kind=='ask' then self.vr={expires=os.time()+8,asked=true} end
+  say('Реклама подтверждена, цена $'..amount)
+  return false
+ end
+ manual('Ответ не отправлен. Подтвердите оплату в окне игры.')
 end
 function A:choices(k)
  local choices={}
@@ -271,7 +310,7 @@ function A:start(only)
 end
 function A:blocked()
  local a=self.app
- return a.window.open[0] or a.window.panel.open[0] or a.dialogs.job or a.sales.job or a.sales.after
+ return (a.desk and a.desk.binder and (a.desk.binder.job or a.desk.binder.pending)) or (a.desk and a.desk.side and a.desk.side[0]) or (a.desk and a.desk.chat and a.desk.chat:waiting()) or a.window.open[0] or (a.window.panel and a.window.panel.open[0]) or a.dialogs.job or a.sales.job or a.sales.after
   or a.family.task or a.logger.details.pending or (a.reference and (a.reference.job or #a.reference.queue>0))
   or sampIsChatInputActive() or sampIsDialogActive() or (isPauseMenuActive and isPauseMenuActive())
 end
@@ -297,25 +336,29 @@ function A:update()
  if now==self.tick and not self.payment then return end
  self.tick=now
  if not self.id or self:ready()~=self.id then return self:stop() end
- if self.payment then
-  local p=self.payment;self.payment=nil
-  if now<p.expires and self.running.vr and p.amount<=self:paymentLimit() and not self:blocked() then
-   sampSendDialogResponse(p.id,1,0,'')
-  end
-  return
- end
  if self.vr and now>=self.vr.expires then self.vr=nil end
  if self.vr or now<(self.nextLine or 0) or self:blocked() then return end
  for _,k in ipairs(self.names) do
   local r=self.running[k]
   if r and not allowed(self.app.auth,k) then self:stop(k)
   elseif r and now>=r.when then
+   local offer=self.app.desk and self.app.desk.binder
+   local valid=false
+   for i=1,#r.pool do
+    local rank=r.pool[r.index]:match('^%s*{slot([1-9])}')
+    if not rank or offer and offer:free(tonumber(rank))==true then valid=true;break end
+    r.index=r.index%#r.pool+1
+   end
+   if not valid then r.when=now+30;self.status='Жду свободный слот и свежую сводку.';return end
    local line,why=self:line(k,r.pool[r.index])
    if not line then self.status=why;return self:stop(k) end
    r.index=r.index%#r.pool+1
    self.due[k]=now+self.cfg.chats[k].delay;r.when=self.due[k];self.nextLine=now+5
-   if k=='vr' and self:paymentLimit()>0 then self.vr={expires=now+5} end
-   if sampSendChat(line)==false then self:stop(k);self.status='Игра отклонила /'..k end
+   if k=='vr' and self:paymentLimit()>0 then self.vr={expires=now+10} end
+   self.app.botSend=true
+   local ok=sampSendChat(line)
+   self.app.botSend=nil
+   if ok==false then self:stop(k);self.status='Игра отклонила /'..k end
    return
   end
  end

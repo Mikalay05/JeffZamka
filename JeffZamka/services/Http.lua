@@ -11,7 +11,7 @@ function Http:request(token,body,callback)
 end
 function Http:createRunner()
     self.debug:trace('Http.createRunner','Создаём HTTPS worker')
-    return effil.thread(function(url,key,token,body,ca,file,sale,proof)
+    return effil.thread(function(url,key,token,body,ca,file,sale,proof,extra)
     local ok,code,out,err,rid,edge=pcall(function()
         local https=require 'ssl.https'; local ltn12=require 'ltn12'; https.TIMEOUT=15
         local headers={['apikey']=key,['x-deputy-token']=token,['Content-Type']='application/json; charset=utf-8'}
@@ -22,6 +22,7 @@ function Http:createRunner()
          local size=f:seek('end');f:seek('set',0)
          if not size or size<40 or size>6291456 then f:close();return 413,'','png_size' end
          headers['Content-Type']='image/png';headers['Content-Length']=tostring(size)
+         if extra then headers['x-jeff-attachment']=extra end
          headers['x-jeff-sale']=sale;headers['x-jeff-proof']=proof
          source=ltn12.source.file(f)
         else
@@ -83,11 +84,11 @@ function Http:start()
  local b=req.body
  if b.action=='access' then
   endpoint=URL:gsub('fam%-events$','jeff-access')
- elseif b.action=='piar_sync' or b.action=='piar_save' or b.action=='reference_status' or b.action=='reference_save' or b.action=='sale_save' or b.action=='deposit_save' or b.action=='sales_list' or b.action=='photo' then
+ elseif b.action=='control' or b.action=='sheet' or b.action=='team' or b.action=='receipt' or b.action=='binder' or b.action=='trade_report' or b.action=='field_log' or b.action=='piar_sync' or b.action=='piar_save' or b.action=='reference_status' or b.action=='reference_save' or b.action=='sale_save' or b.action=='deposit_save' or b.action=='sales_list' or b.action=='photo' then
   endpoint=URL:gsub('fam%-events$','jeff-sales')
  end
  req.endpoint=endpoint:match('([^/]+)$')
- local made,w=pcall(self.runner,endpoint,KEY,req.token,body,self.storage.ca,b._file,b.sale_id,b.id)
+ local made,w=pcall(self.runner,endpoint,KEY,req.token,body,self.storage.ca,b._file,b.sale_id,b.id,b.attachment)
  if made then self.job={req=req,worker=w,started=os.time()} else self:complete(req,0,'','worker_start_failed') end
 end
 function Http:idle() return not self.job and #self.pending==0 end

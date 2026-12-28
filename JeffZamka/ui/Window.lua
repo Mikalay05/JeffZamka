@@ -6,6 +6,7 @@ local Journals=require 'JeffZamka.services.Journals'
 local Theme=require 'JeffZamka.ui.Theme'
 local Goal=require 'JeffZamka.services.DailyGoal'
 local Panel=require 'JeffZamka.ui.PlayerPanel'
+local V=require 'JeffZamka.ui.Views'
 local Window={};Window.__index=Window
 local function buffer(n,s) local b=imgui.new.char[n]();s=tostring(s or ''):sub(1,n-1);ffi.copy(b,s,#s);return b end
 local function value(b) return U.trim(ffi.string(b,ffi.sizeof(b)):match('^[^%z]*')) end
@@ -17,9 +18,10 @@ local function field(s,b,w,flags)
 end
 function Window.new(app)
  local settings=U.decode(app.storage:read(app.storage.settings)) or {}
+ if settings.autoPayConfirmed==nil then settings.autoPayConfirmed=true end
  local policy=app.storage:read(app.storage.root..'README.txt') or U.utf('Файл JeffZamka/README.txt не найден')
  local now=os.time()+10800
- return setmetatable({app=app,panel=Panel.new(app),autopay=imgui.new.bool(settings.autoPayConfirmed==true),policy=policy,percent=buffer(5,settings.sharePercent or 50),free=buffer(4,settings.freeRank or 2),
+ return setmetatable({app=app,panel=Panel.new(app),autopay=imgui.new.bool(settings.autoPayConfirmed==true),policy=policy,
   tag=buffer(80,settings.discountTag or U.utf('Вечная скидка')),upload=imgui.new.bool(settings.autoUpload==true),
   source='db',searchTrade=buffer(28,''),tradeDay=buffer(14,''),tradeKind='all',byDeputy=imgui.new.bool(false),tradeOffset=0,localOffset=0,
   goal=buffer(6,settings.goalMinutes or 120),activeOnly=imgui.new.bool(settings.activeOnly==true),goalOverlay=imgui.new.bool(settings.goalOverlay~=false),
@@ -55,6 +57,7 @@ end
 function Window:settingsPage()
  local a=self.app.auth
  self:heading('Настройки')
+ if self.app.desk and self:group('alerts','Чат, уведомления и горячие клавиши') then require('JeffZamka.ui.Desk').settings(self) end
  text(a.name);imgui.SameLine();label(a.status)
  if self:group('account','Вход и запрос токена') then
  field('Токен',self.token,320,(imgui.InputTextFlags and imgui.InputTextFlags.Password or 0))
@@ -149,14 +152,15 @@ function Window:tab(name,id,current,w)
 end
 function Window:tradeSettings()
  self:heading('Условия продаж')
- field('На склад, %',self.percent,65);imgui.SameLine();field('Бесплатный ранг',self.free,60)
+ local p=self.app.terms and self.app.terms.policy
+ if p then label('По правилам БД    '..p.pct..'% на склад    /    бесплатный ранг '..p.free_rank) end
  field('Тег скидки',self.tag,235)
  label('Процент берётся с системной суммы. Доплата учитывается отдельно.')
  imgui.Checkbox(U.utf('Автоматически вносить мою долю после продажи'),self.autopay)
  imgui.Checkbox(U.utf('Отправлять новые снимки на ImgBB автоматически'),self.upload)
  self.theme:text(U.utf('Весь экран игры будет доступен по ссылке. Проверьте, что видно в чате.'),'warning')
  if button('Сохранить условия',195) then
-  self.app:push('salesSettings',{percent=value(self.percent),rank=value(self.free),tag=value(self.tag),upload=self.upload[0],autopay=self.autopay[0]})
+  self.app:push('salesSettings',{tag=value(self.tag),upload=self.upload[0],autopay=self.autopay[0]})
  end
  if self.tradeStatus then label(self.tradeStatus) end
  label('Автовзнос вашей доли: '..(self.settings.autoPayConfirmed and 'вкл.' or 'выкл.')..'   /avtopayfam')
@@ -210,20 +214,25 @@ function Window:saleRow(r)
  end
  local paid=0
  for _,p in ipairs(deposits) do if links[p.id] then paid=paid+1 end end
- if button((self.expand==r.id and '- ' or '+ ')..short(r.id)..'##'..r.id,99) then self.expand=self.expand~=r.id and r.id or nil;self.link=nil end
+ if button((self.expand==r.id and '-' or '+')..'##'..r.id,23) then self.expand=self.expand~=r.id and r.id or nil;self.link=nil end
+ imgui.SameLine();if button(short(r.id)..'##id'..r.id,75) and self.app.desk then self.app.desk:push('work',{action='receipt',id=r.id}) end
  cell(115,stamp)
- cell(222,r.deputy:sub(1,15),'accent')
- cell(360,r.player:sub(1,15))
+ if self.app.desk then
+  imgui.SameLine(222);require('JeffZamka.ui.Desk').name(self,r.deputy,'ds'..r.id,131)
+  imgui.SameLine(360);require('JeffZamka.ui.Desk').name(self,r.player,'ps'..r.id,131)
+ else cell(222,r.deputy:sub(1,15),'accent');cell(360,r.player:sub(1,15)) end
  cell(498,rank~='' and rank or '-')
  cell(543,compact(r.agreed))
  cell(638,links[r.id] and 'Есть' or (optional and '-' or 'Нет'),links[r.id] and 'positive' or 'muted')
  cell(697,due==0 and '-' or (paid..'/'..#deposits),due==0 and 'muted' or (paid==#deposits and r.paid==due and 'positive' or 'warning'))
  if self.expand~=r.id then return end
+ if button('Карточка #'..short(r.id)..'##show'..r.id,201) then self.app.desk:push('work',{action='receipt',id=r.id}) end
  label(r.msk..'   |   '..r.deputy..'  >  '..r.player..'   |   '..(titles[r.kind] or r.kind)..(tonumber(r.days) and '   '..r.days..' дн.' or ''))
  label('Цена '..money(r.agreed)..'   /   Система '..money(r.system_paid)..'   /   На склад '..money(r.share)..' + '..money(r.extra))
  self.theme:text(U.utf('Внесено по отчёту '..money(r.paid)..'   /   Осталось '..money(due-r.paid)),r.paid==due and 'positive' or 'warning')
  local function proof(id,title)
   if links[id] then
+   if self.app.desk then if button('Открыть##proof'..id,100) then self.app.desk:push('link',links[id]) end;imgui.SameLine() end
    if button('Копировать ссылку##'..id,174) then self.app:push('copy',links[id]);self.link=links[id] end
    imgui.SameLine()
   end
@@ -248,10 +257,10 @@ function Window:salesPage()
  if self.source=='help' then
   for _,v in ipairs({
    'Alt+J или /jp [ID]   -   окно игрока, действия и расчёт',
-   '/sr ID ранг цена [дни]   -   аренда с тегом скидки',
+   '/sr ID ранг цена [дни]   -   выкуп, тег только на 6-м',
    '/jrent ID ранг цена [дни]   -   обычная аренда',
    '/jrenew ID дни цена   -   платное продление',
-   '/jdiscount ID   -   по тегу, максимум дней и минимум за день',
+   '/jdiscount ID   -   ранги 1-5 и вечный 6-й, максимум дней по минимуму',
    '/freeinv ID   -   приглашение и выдача бесплатного ранга',
    '/svc ID [0-1]   -   разрешение Vice City, 1 включает пополнение',
    '/jpick код   -   выбрать сделку с этого ПК',
@@ -329,9 +338,9 @@ function Window:renderCombined(row,id)
  if id=='family_cashflow' then local amount=money(row.signed_amount);line=line..' | '..(positive and '+' or '')..amount end
  self.theme:text(line,color)
  if id=='employment_history' then
-  if U.present(row.amount)~='' then text(U.utf('Сумма: ')..money(row.amount)) end
+  if U.present(row.amount)~='' and type(row.deal)~='table' then text(U.utf(kind=='rank_purchase' and 'По системе   ' or 'Сумма   ')..money(row.amount)) end
   if U.present(row.rank_after)~='' then text(U.utf('Ранг: ')..U.present(row.rank_after)) end
-  if kind=='rank_purchase' and U.present(row.actor_nick)=='' then label('Продавец не указан сервером') end
+  if kind=='rank_purchase' and type(row.deal)~='table' and U.present(row.actor_nick)=='' then label('Продавец не указан сервером') end
   if U.present(row.actor_nick)~='' then text(U.utf('Кто: ')..U.present(row.actor_nick)) end
   if U.present(row.reason)~='' then text(U.utf('Причина: ')..U.present(row.reason)) end
  end
@@ -339,6 +348,12 @@ function Window:renderCombined(row,id)
  imgui.Separator()
 end
 function Window:renderRow(row,id)
+ if self.app.desk and id~='access_audit' and U.present(row.player_nick)~='' then
+  local key=self.lineKey or tostring(row.source_id)
+  require('JeffZamka.ui.Desk').name(self,row.player_nick,'j'..key,183)
+  if U.present(row.actor_nick)~='' then imgui.SameLine();require('JeffZamka.ui.Desk').name(self,row.actor_nick,'ja'..key,183) end
+  require('JeffZamka.ui.Desk').deal(self,row)
+ end
  if Journals.combined[id] then self:renderCombined(row,id);return end
  text(U.present(row.moscow_time)..' MSK')
  if id=='access_audit' then
@@ -349,7 +364,7 @@ function Window:renderRow(row,id)
   local actor=U.present(id=='leader_actions' and row.effective_actor or row.actor_nick)
   if actor~='' then text(U.utf(id=='organization_dismissal' and 'Уволил заместитель: ' or 'Кто выполнил: ')..actor)
   elseif id=='leader_actions' then label('Исполнитель не указан игровым сервером') end
-  if U.present(row.amount)~='' then text(U.utf('Сумма: ')..U.present(row.amount)) end
+  if U.present(row.amount)~='' and type(row.deal)~='table' then text(U.utf(id=='rank_purchase' and 'По системе   ' or 'Сумма   ')..U.present(row.amount)) end
   if U.present(row.rank_after)~='' then text(U.utf('Ранг: ')..U.present(row.rank_after)) end
   if U.present(row.reason)~='' then text(U.utf('Причина: ')..U.present(row.reason)) end
   text('By: '..U.present(row.reporter_names)..' | '..U.utf('Сообщений: ')..U.present(row.reports_count))
@@ -424,7 +439,7 @@ function Window:results(id)
  label('Всего событий: '..tostring(state.count)..' | Страница: '..(math.floor(state.offset/25)+1))
  if state.offset>0 and button('Предыдущая',140) then self.app:push('search',{id=id,filters=state.filters,offset=math.max(0,state.offset-25)}) end
  if state.offset+#state.items<state.count and button('Следующая',140) then self.app:push('search',{id=id,filters=state.filters,offset=state.offset+25}) end
- for _,row in ipairs(state.items) do self:renderRow(row,id) end
+ for i,row in ipairs(state.items) do self.lineKey=id..i;self:renderRow(row,id) end
 end
 function Window:journalPage()
  local a=self.app.auth
@@ -512,19 +527,31 @@ local function area(self,id,width,height,draw)
 end
 local function navigation(w)
  local a=w.app.auth
- w.theme:text('JEFF  /  15','accent')
+ V.header(w)
  imgui.Spacing()
  local function item(id,name)
+  if not V.visible(w,id) then return end
   if w:tab(name,id,w.page,148) then w.page=id;w.link=nil;if id=='sales' and w.source=='db' then w:salesSearch(0) end end
  end
- if (a.roles.org or a.roles.family) and button('Игрок   Alt+J',148) then w.app:push('playerWindow',false) end
+ if (V.show(w,'org') or V.show(w,'family')) and button('Игрок   Alt+J',148) then w.app:push('playerWindow',false) end
+ if w.app.terms then item('office','Новости   '..w.app.terms.remaining);item('prices','Цены рангов') end
  item('today','Мой день')
+ if w.app.desk and w.app.desk.addons then item('addons','Дополнения') end
+ if w.app.desk then
+  item('team','Активность замов')
+  if not w.settings.chatOff then item('chat','Чат') end
+  item('receipt','Карточка сделки')
+  item('profile','История игрока')
+  if a.roles.org then item('offline','Офлайн') end
+  if a.roles.org or a.roles.leader or a.roles.accessAdmin then item('binder','Биндер ЗП') end
+  if a.roles.org or a.roles.family or a.roles.leader or a.roles.admin or a.roles.accessAdmin then item('report','Итоговый отчёт') end
+ end
  if a.roles.org or a.roles.leader or a.roles.accessAdmin then item('reference','Справочник') end
  if a.roles.org or a.roles.family or a.roles.leader then item('piar','Автопиар') end
- if a.roles.org or a.roles.leader or a.roles.admin then item('sales','Продажи') end
+ if a.roles.org or a.roles.leader or a.roles.admin or a.roles.accessAdmin then item('sales','Продажи') end
  item('journals','Журналы')
  if a.permissions.leader_actions then item('leader','Лидер') end
- if a.roles.accessAdmin or a.roles.leader then
+ if V.visible(w,'people') then
   if w:tab('Пользователи','people',w.page,148) then
    w.page='people'
    if w.app.access and not w.app.access.busy then w.app:push('access',{op='browse',tab='list',gen=a.generation}) end
@@ -539,7 +566,14 @@ local function navigation(w)
  w.theme:text(U.utf('Очередь  '..#w.app.queue.items),'muted')
 end
 function Window:content()
- if self.page=='people' then require('JeffZamka.ui.People').draw(self)
+ if not V.visible(self,self.page) then self.page='today' end
+ local office=require 'JeffZamka.ui.Office'
+ office.help(self,self.page)
+ if self.page=='office' or self.page=='prices' then return office.draw(self) end
+ if self.page=='addons' then return require('JeffZamka.services.Addons').draw(self) end
+ if self.app.desk and (self.page=='team' or self.page=='receipt') then require('JeffZamka.ui.Work').draw(self)
+ elseif self.app.desk and ({profile=true,offline=true,chat=true,binder=true,report=true})[self.page] then require('JeffZamka.ui.Desk').draw(self,self.page)
+ elseif self.page=='people' then require('JeffZamka.ui.People').draw(self)
  elseif self.page=='sales' then self:salesPage()
  elseif self.page=='reference' then require('JeffZamka.ui.Directory').draw(self)
  elseif self.page=='piar' then require('JeffZamka.ui.Piar').draw(self)
@@ -547,7 +581,13 @@ function Window:content()
  elseif self.page=='today' then self:activityPage()
  elseif self.page=='policy' then self:policyPage()
  elseif self.page=='settings' then self:settingsPage()
- elseif self.page=='leader' then self:managementPage('leader_actions')
+ elseif self.page=='leader' then
+  if self.app.desk then
+   if self:tab('Фракция','totals',self.leaderArea or 'totals',172) then self.leaderArea='totals';self.workspace=nil end
+   imgui.SameLine();if self:tab('Все действия','log',self.leaderArea or 'totals',165) then self.leaderArea='log' end
+   if self.leaderArea~='log' then return require('JeffZamka.ui.Desk').draw(self,'report') end
+  end
+  self:managementPage('leader_actions')
  elseif self.page=='admin' then self:managementPage('access_audit')
  else self:journalPage() end
 end
@@ -568,7 +608,7 @@ function Window:draw()
  local pushed=self.theme:push()
  local rounded=imgui.StyleVar and imgui.StyleVar.FrameRounding and imgui.PushStyleVarFloat and imgui.PopStyleVar
  if rounded then imgui.PushStyleVarFloat(imgui.StyleVar.FrameRounding,5) end
- local visible=imgui.Begin('JEFFERSON     /     WORKSPACE##jeff15',self.open)
+ local visible=imgui.Begin('JEFFERSON     /     v'..(self.app.version or '15.3.1')..'###jeff15',self.open)
  local ok,err=true,nil
  if visible then ok,err=pcall(self.layout,self) end
  imgui.End()
@@ -622,6 +662,7 @@ function Window:drawPayment()
  if not ok then self.app.ledger.notice=nil;self.app.debug:error('Toast','Ошибка уведомления',err) end
 end
 function Window:register()
+ require('JeffZamka.ui.Conversation').register(self)
  local frame=imgui.OnFrame(function()
   local n=self.app.logger.details.notice
   return n~=nil and n.owner==self.app.auth.id and n.expires>os.time() and self.app.auth.ok
@@ -641,7 +682,11 @@ function Window:register()
   imgui.End()
  end)
  frame.HideCursor=true
+ local N=require 'JeffZamka.services.Notices'
+ local feed=imgui.OnFrame(function() return N.visible() end,function() N.draw() end)
+ feed.HideCursor=true
  local toast=imgui.OnFrame(function()
+  if N.mode()~='overlay' then return false end
   local a=self.app.auth
   local n=self.app.ledger.notice
   return n~=nil and n.owner==a.id and a.ok and a.connected and a.roles.org and
