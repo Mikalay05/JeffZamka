@@ -101,10 +101,17 @@ function Application:registerCommands()
   self.window.panel.open[0]=false;self.window.open[0]=true;self.window.page='people'
   if not self.access.busy then self.access:browse('list','') end
  end)
- sampRegisterChatCommand('jgithub',function()
-  if not self.auth.ok then return end
-  self.window.panel.open[0]=false;self.window.open[0]=true;self.window.page='updates'
- end)
+sampRegisterChatCommand('jgithub',function()
+ self.window.panel.open[0]=false
+ self.window.open[0]=true
+
+ if not self.auth.ok then
+  self.window.groups=self.window.groups or {}
+  self.window.groups.github_login=true
+ else
+  self.window.page='updates'
+ end
+end)
  self.dialogs:register()
  sampRegisterChatCommand('jp',function(arg)
   local ok,err=pcall(self.window.panel.show,self.window.panel,arg)

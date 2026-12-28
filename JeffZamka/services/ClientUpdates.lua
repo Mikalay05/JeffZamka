@@ -57,7 +57,7 @@ function C:launch(release)
 end
 function C:command(x)
  local a=self.app.auth
- if self.blocked or self.job or self.ready or not a.ok or not a.connected or x.gen~=a.generation then return end
+  if self.blocked or self.job or self.ready then return end
  local repo=R.repository(x.repo)
  if x.action=='save' or x.action=='check' then
   self.release=nil
@@ -114,9 +114,9 @@ function C:update()
  local current=j or self.ready
  if not current then return end
  local a=self.app.auth
- if not a.ok or not a.connected or current.gen~=a.generation or j and os.time()-j.started>65 then
+  if j and os.time()-j.started>65 then
   if j then pcall(function() j.worker:cancel(0) end) end
-  self.job=nil;self.ready=nil;self.status='Запрос остановлен. Повторите после подключения.';return
+self.job=nil;self.ready=nil;self.status='Превышено время ожидания GitHub. Повторите запрос.';return
  end
  if self.ready then return self:apply(self.ready) end
  local ok,state=pcall(function() return j.worker:status() end)
