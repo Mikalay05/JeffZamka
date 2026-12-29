@@ -219,19 +219,25 @@ function A:message(line)
  if nick and tonumber(id)==n.id and nick:lower()==n.owner:lower() then n.result=num end
 end
 -- Распознаёт окно оплаты рекламы. Возвращает 'ask' (Да/Нет) или 'pay' (Оплатить) и цену.
-function A.adDialog(b1,b2,body)
+function A.adDialog(b1,b2,body,id,style,title)
  local P=require 'JeffZamka.services.OrgParser'
  -- значки сервера вида :CASH: или :u1a2b: содержат цифры, убираем их до поиска цены
- local function norm(s) return P.lower(P.clean((s or ''):gsub(':%a[%w_]*:',''))) end
+ local function norm(s) return P.lower(P.clean((s or ''):gsub(':%a[%w_]*:',' '))):gsub('[ \t]+',' ') end
  local low=norm(body)
- local line=low:match('стоимость рекламного сообщения[^:\n]*:([^\n]*)')
- local num=line and line:match('%d[%d%. ,]*')
+ local line=low:match('стоимость рекламного сообщения%s*:([^\n]*)')
+ local num=line and line:match('^%s*%$?%s*(%d[%d%. ,]*)%s*%$?%s*$')
  local amount=num and tonumber((num:gsub('%D','')))
  local first=norm(b1)
  if first=='да' and norm(b2)=='нет' and low:find('ваше сообщение является рекламой',1,true) and low:find('vip',1,true) then
+  -- 25620 shows "Информация" in the game but the actual caption is "{BFBBBA} ".
+  -- Never infer payment from an ID, a blank title or generic Yes/No buttons alone.
+  if id~=nil then
+   local h=norm(title):gsub('%s*[:%.]$','')
+   if style~=0 or (h~='информация' and not (id==25620 and h=='')) then return end
+  end
   return 'ask',amount
  end
- if first=='оплатить' and line then return 'pay',amount end
+ if first=='оплатить' and line and (style==nil or style==0) then return 'pay',amount end
 end
 -- Последнее окно оплаты сохраняется для разбора, если что-то пойдёт не так
 function A:dump(id,b1,b2,style,title,body)
@@ -244,16 +250,18 @@ end
 function A:dialog(id,b1,body,b2,title,style)
  local vr=self.vr
  if not vr or self.owner~=self.app.auth.generation or not allowed(self.app.auth,'vr') or os.time()>=vr.expires or not self.running.vr then return end
- local kind,amount=A.adDialog(b1,b2,body)
- if kind=='ask' and require('JeffZamka.services.OrgParser').lower(U.clean(title or ''))~='информация' then return end
+ local kind,amount=A.adDialog(b1,b2,body,id,style,title)
+ require('JeffZamka.services.OrgParser').trace('vr','id=%s стиль=%s шаг=%s цена=%s лимит=%s',
+  tostring(id),tostring(style),tostring(kind),tostring(amount),tostring(self:paymentLimit()))
  if not kind or (kind=='ask' and vr.asked) then return end
  self.vr=nil
- self:dump(id,b1,b2,style,title,body)
+ pcall(self.dump,self,id,b1,b2,style,title,body)
  local a=self.app
  local limit=self:paymentLimit()
  local function manual(why) self.status=why;say(why) end
  if limit==0 then return manual('Автооплата выключена: поставьте галочку, укажите лимит и нажмите «Сохранить».') end
  if not amount or amount<=0 then return manual('Не распознал цену. Пришлите файл JeffZamka/vr_dialog.txt') end
+ if vr.asked and vr.amount~=amount then return manual('Цена рекламы изменилась. Проверьте сумму вручную.') end
  if amount>limit then return manual('Цена $'..amount..' выше лимита $'..limit..'.') end
  if a.sales.job or a.dialogs.job or (a.window and (a.window.open[0] or (a.window.panel and a.window.panel.open[0]) or
    (a.desk and a.desk.side and a.desk.side[0]))) or
@@ -263,7 +271,7 @@ function A:dialog(id,b1,body,b2,title,style)
  -- Only swallow this incoming dialog after the client actually accepted our response.
  local sent,result=pcall(sampSendDialogResponse,id,1,0,'')
  if sent and result~=false then
-  if kind=='ask' then self.vr={expires=os.time()+8,asked=true} end
+  if kind=='ask' then self.vr={expires=os.time()+8,asked=true,amount=amount} end
   say('Реклама подтверждена, цена $'..amount)
   return false
  end
@@ -346,7 +354,7 @@ function A:update()
    local valid=false
    for i=1,#r.pool do
     local rank=r.pool[r.index]:match('^%s*{slot([1-9])}')
-    if not rank or offer and offer:free(tonumber(rank))==true then valid=true;break end
+    if not rank or offer and offer:free(tonumber(rank),true)==true then valid=true;break end
     r.index=r.index%#r.pool+1
    end
    if not valid then r.when=now+30;self.status='Жду свободный слот и свежую сводку.';return end

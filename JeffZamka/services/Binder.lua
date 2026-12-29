@@ -1,7 +1,9 @@
 local U=require 'JeffZamka.core.Util'
 local encoding=require 'encoding'
 local N=require 'JeffZamka.services.Notices'
+local P=require 'JeffZamka.services.OrgParser'
 local B={};B.__index=B
+local BACKGROUND,ACTIVE,RETRY=300,90,30
 local function money(n)
  if not n then return 'нет данных' end
  if n%1000~=0 then return string.format('%.0f',n) end
@@ -15,31 +17,37 @@ function B:may()
  local a=self.app.auth
  return a.ok and a.connected and (a.roles.org or a.roles.leader or a.roles.accessAdmin)
 end
-function B:free(n)
- local s=self.data and self.data.ref.slots
- local r=s and s.rows and s.rows[n]
- if s and s.rows and (not r or tonumber(r.rank or n)~=n) then
-  r=nil;for _,v in ipairs(s.rows) do if tonumber(v.rank)==n then r=v;break end end
- end
- if not r or not self.at or (s.age or 999999)+os.time()-self.at>1800 then return end
+function B.rowAt(source,n)
+ local rows=type(source)=='table' and source.rows
+ if type(rows)~='table' or not n then return end
+ local r=rows[n]
+ if type(r)=='table' and tonumber(r.rank or n)==n then return r end
+ for _,v in ipairs(rows) do if type(v)=='table' and tonumber(v.rank)==n then return v end end
+end
+function B:recentSlots()
+ local s=self.data and self.data.ref and self.data.ref.slots
+ local age=type(s)=='table' and tonumber(s.age)
+ return age and self.at and age+math.max(0,os.time()-self.at)<=1800
+end
+-- Use the last recorded roster for quotes. Unattended ads still need a fresh roster.
+function B:free(n,forAd)
+ if forAd and not self:recentSlots() then return end
+ local r=B.rowAt(self.data and self.data.ref and self.data.ref.slots,n)
+ if not r then return end
  if r.unlimited==true then return true end
  if tonumber(r.used) and tonumber(r.limit) then return tonumber(r.used)<tonumber(r.limit) end
 end
 function B:expand(text,n,legacy)
- local lower=require('JeffZamka.services.OrgParser').lower
+ local lower=P.lower
  local ref=self.data.ref
  local function slot(r)
   if not r or r>9 then return 'слоты не указаны' end
   local free=self:free(r)
-  if free==nil then return 'слоты не проверены' end
-  return free and ':u1f7e2: есть места' or ':u1f534: мест нет'
+  if free==nil then return 'слоты уточняются' end
+  return free and ':u1f7e2:' or ':u1f534: мест нет'
  end
  local function salary(r)
-  local rows=ref.salary and ref.salary.rows
-  local x=r and rows and rows[r]
-  if rows and (not x or tonumber(x.rank or r)~=r) then
-   x=nil;for _,v in ipairs(rows) do if tonumber(v.rank)==r then x=v;break end end
-  end
+  local x=B.rowAt(ref.salary,r)
   return x and tonumber(x.amount) and money(tonumber(x.amount)) or 'уточняется'
  end
  local used=false
@@ -93,17 +101,28 @@ function B:sync(edited)
   if not self.data or not self.data.editable or self.data.rev~=edited.rev then self.note='Версия изменилась. Обновите список.';return end
   b.phrases=edited.rows;b.rev=edited.rev
  end
- self.busy=true;self.nextSync=os.time()+90
+ self.busy=true;self.session=a.session
+ local session=self.session
+ P.trace('binder','БД: %s',edited and 'сохранение фраз' or 'загрузка цен, слотов и ЗП')
  self.app.http:request(a.token,b,function(status,d)
   self.busy=false
-  if gen~=a.generation or gen~=self.gen then return end
+  if gen~=a.generation or gen~=self.gen or session~=a.session or
+   (self.app.desk and self.app.desk.binder~=self) or not self:may() then return end
+  if type(d)~='table' then d={} end
   if status==401 and d.error=='token' then a:observe(status,d) end
-  if status~=200 or type(d.phrases)~='table' or #d.phrases<8 or type(d.ref)~='table' then
+  if status~=200 or d.success==false or type(d.phrases)~='table' or #d.phrases<8 or type(d.ref)~='table' then
+   P.trace('binder','БД: отказ HTTP %s',tostring(status))
    self.note=status==409 and 'Версия изменилась. Отмените правку и обновите список.' or status==400 and 'Проверьте длину и символы фраз.' or 'Биндер / HTTP '..status..' '..U.present(d.error)
+   self.failed=self.note;self.nextSync=os.time()+(edited and BACKGROUND or RETRY)
    if self.pending then return self:stop(self.note) end
    return
   end
-  self.data=d;if self.app.terms and d.terms then self.app.terms:apply(d.terms) end;self.at=os.time();self.note=edited and 'Общие фразы сохранены.' or 'Сводка обновлена.'
+  self.data=d;self.at=os.time();self.failed=nil;self.nextSync=self.at+BACKGROUND
+  if self.app.terms and d.terms then self.app.terms:apply(d.terms) end
+  local r=self.app.reference
+  if r and r.fromBinder then r:fromBinder(d.ref) end
+  P.trace('binder','БД: слоты %s, ЗП %s',U.present(d.ref.slots and d.ref.slots.at),U.present(d.ref.salary and d.ref.salary.at))
+  self.note=edited and 'Общие фразы сохранены.' or 'Сводка обновлена.'
   if edited then self.form=nil end
   local j=self.pending;self.pending=nil
   if j and os.time()<j.expires then self:execute(j) end
@@ -116,6 +135,7 @@ function B:start(n,target)
 end
 function B:tick()
  if not self:may() then
+  self.nextSync=0
   if self.job or self.pending then self:stop() end
   return
  end
@@ -123,13 +143,18 @@ function B:tick()
  local j=self.job
  if not j then
   if self.pending and now>=self.pending.expires then self:stop('Справочник не ответил.') end
-  if now>=(self.nextSync or 0) and app.http:idle() and not self.busy then
-   if not self.data then return self:sync() end
-   if app.window.page=='binder' and app.window.open[0] then return self:sync() end
-   if app.piar and next(app.piar.running) then
-    for _,r in pairs(app.piar.running) do for _,p in ipairs(r.pool) do if p:find('{slot',1,true) then return self:sync() end end end
+  if self.busy then return end
+  -- Http serializes requests. Enqueue once even when the login or news queue is busy.
+  if now>=(self.nextSync or 0) or self.session~=app.auth.session then return self:sync() end
+  if self.at and not self.failed and now-self.at>=ACTIVE then
+   local w=app.window
+   if w.open[0] and (w.page=='binder' or w.page=='reference') then return self:sync() end
+   if app.piar and app.piar.running and next(app.piar.running) and now>=(self.checkAds or 0) then
+    self.checkAds=now+5
+    for _,r in pairs(app.piar.running) do
+     for _,p in ipairs(r.pool) do if p:find('{slot',1,true) then return self:sync() end end
+    end
    end
-   self.nextSync=now+5
   end
   return
  end

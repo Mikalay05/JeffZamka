@@ -34,7 +34,6 @@ function M.draw(w,compact)
  local function push(k)
   app:push('clientUpdate',{action=k,repo=raw,gen=app.auth.generation,hash=c.release and c.release.hash})
  end
- if not app.auth.connected then return line(w,'Требуется подключение.','warning') end
  if not working then
   if button('Сохранить адрес',172) then push('save') end
   I.SameLine()

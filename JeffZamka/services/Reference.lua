@@ -52,7 +52,6 @@ function R:start(arg)
   if self.d.sales and self.d.sales.job then return say('Сначала завершите сделку.') end
   if not self:allowed() then return say('Нужна авторизация зама организации и вход в игру.') end
   if self.checking or #self.queue>0 or (self.job and self.job.manual) then return say('Обновление уже выполняется.') end
-  if k~='salary' then self.saleDue=nil end
   self.queue=k=='all' and {'slots','salary'} or {k}
   self.generation=self.a.generation
   self.expires=os.time()+105
@@ -60,8 +59,19 @@ function R:start(arg)
   say('Запрос принят. Дождитесь завершения.')
 end
 function R:clear()
- self.saleDue=nil;self.lastPurchase=nil
  self.queue={};self.job=nil;self.remote={};self.status={};self.localRows={};self.checking=nil;self.note=nil;self.ready=0
+end
+-- The read-only binder reply already includes both latest DB snapshots.
+-- Do not call reference_status (also probes Telegram) on login or on a timer.
+function R:fromBinder(ref)
+ local items={}
+ for k in pairs(labels) do
+  local snap=ref[k]
+  if type(snap)=='table' and type(snap.rows)=='table' and next(snap.rows) then
+   items[k]={kind=k,snapshot=snap,received_msk=snap.at}
+  end
+ end
+ self.remote=items
 end
 function R:check()
  if not self:allowed() then return say('Нет доступа.') end
@@ -126,36 +136,8 @@ end
 function R:free()
  return not (self.d.sales and self.d.sales.job) and not self.d.job and not self.d.details.pending and not sampIsDialogActive() and not sampIsChatInputActive() and self.a.http:idle()
 end
--- Only an accepted purchase visible to this deputy triggers a new snapshot.
-function R:saleMessage(text)
- if type(text)~='string' or not self.a.ok or not self.a.connected or not self.a.roles.org then return end
- if not text:find('принял покупку ранга',1,true) then return end
- local line=U.clean(text):gsub(':[Cc][Aa][Ss][Hh]:','$')
- if not line:match('^%[Информация%]%s*Игрок%s+[%w_]+%(%d+%)%s+принял покупку ранга за%s+%$%s*[%d., ]+[!.]?$') then return end
- local now=os.time()
- if self.lastPurchase==line and now<(self.lastAt or 0)+8 then return end
- self.lastPurchase=line;self.lastAt=now
- self.saleDue={at=now+5,expires=now+150,gen=self.a.generation}
- self.status.slots='После продажи проверю слоты, когда меню освободится.'
-end
-function R:afterPurchase(now)
- local d=self.saleDue
- if not d or now<d.at then return end
- if now>d.expires or d.gen~=self.a.generation or not self.a.roles.org then
-  self.saleDue=nil;self.status.slots='Проверка пропущена. Повторите /jupdate slots.';return
- end
- if self.job or #self.queue>0 or self.checking or not self:allowed() or not self:free() then return end
- local s=self.d.sales
- if s and s.after then return end
- local app=s and s.app
- if app and (app.window.open[0] or app.window.panel.open[0] or app.family and app.family.task
-  or app.piar and (app.piar.vr or app.piar.payment or app.piar.number) or app.ledger and app.ledger.shots and app.ledger.shots[1]) then return end
- if isPauseMenuActive and isPauseMenuActive() then return end
- self.saleDue=nil;self.generation=d.gen;self.expires=now+25;self.queue={'slots'}
- say('Покупка подтверждена. Обновляю слоты.')
-end
+-- The game roster is read on explicit request only.
 function R:update()
- if self.saleDue then self:afterPurchase(os.time()) end
  if not self.job and #self.queue==0 then return end
  local now=os.time()
  local j=self.job

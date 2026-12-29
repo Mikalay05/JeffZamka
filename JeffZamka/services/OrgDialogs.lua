@@ -80,6 +80,7 @@ end
 function D:onDialog(id,style,title,body)
  local j=self.job
  if not j or j.phase=='start' then return end
+ P.trace('org','%s/%s id=%s style=%s стр=%s',j.kind or 'probe',j.phase,tostring(id),tostring(style),tostring(j.page))
  if j.probe then return j.probe:dialog(j,id,style,title,body) end
  if os.time()>=j.deadline or j.generation~=self.auth.generation then return self:stop() end
  if j.kind=='member' and j.phase=='card' then
@@ -93,6 +94,7 @@ function D:onDialog(id,style,title,body)
  end
  if j.kind=='member' and j.phase=='read' then
   local index,reason,row,key=P.member(style,title,body,j.player,j.nick)
+  P.trace('members','%s(%s) результат=%s индекс=%s',j.nick,tostring(j.player),tostring(reason),tostring(index))
   if not index then
    if reason~='absent' then memberDebug(j,id,style,title,body,reason) end
    if reason=='absent' then return self:stop(j.nick..': игрок не в сети или отсутствует в списке организации.') end
@@ -165,7 +167,8 @@ function D:update()
    end
   else j.phase='read' end
   j.deadline=os.time()+10
-  sampSendDialogResponse(j.id,1,j.index,'')
+  P.trace('org','dialog=%d индекс=%d ожидание=%s',j.id,j.index,j.phase)
+  if sampSendDialogResponse(j.id,1,j.index,'')==false then self:stop('Ошибка отправки ответа.') end
  end
 end
 return D

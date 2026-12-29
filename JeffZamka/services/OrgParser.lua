@@ -1,5 +1,13 @@
 -- Raw SA-MP text, Windows-1251. Preserve tabs until columns are split.
+local TRACE_DIALOGS = false -- true = подробный локальный вывод [Jeff DBG] в чат.
 local P={}
+function P.trace(area,fmt,...)
+ if not TRACE_DIALOGS or type(sampAddChatMessage)~='function' then return end
+ local ok,msg=pcall(string.format,fmt,...)
+ if not ok then return end
+ local line=('[Jeff DBG] '..area..' '..msg):gsub('[%c{}]',' ')
+ for i=1,math.min(#line,354),118 do pcall(sampAddChatMessage,line:sub(i,i+117),0xFFD47A) end
+end
 function P.clean(s)
  return ((s or ''):gsub('{%x+}',''):gsub('\r',''):gsub('\160',' '):gsub('^%s+',''):gsub('%s+$',''))
 end
@@ -20,41 +28,55 @@ function P.online(title)
  local n=s:match('в%s+сети%s*:%s*(%d+)')
  return tonumber(n)
 end
+-- /lmenu: patterns describe the first column after normalizing case and shortcuts.
+-- Add a variant here if a server renames a button. Labels [1], [2] are not row IDs.
+local menuLabels={
+ slots={'^посмотреть свободные вакансии$','^просмотреть свободные вакансии$','^свободные вакансии$'},
+ salary={'^изменить зарплаты$','^изменить зарплату$','^изменить зарплаты должностей$'},
+ members={'^управление членами организации$'},
+ sale={'^продать ранг$','^продать ранг .+$'},
+ visa={'^управление разрешениями на .-vice city$','^управление разрешениями vice city$','^управление разрешениями в vice city$'},
+ offline={'^игроки офф?лайн$'}
+}
+local function menuLabel(raw)
+ local cell=raw:match('^[^\t]*') or ''
+ local s=lower(P.clean(cell)):gsub('^:u%x+:%s*','')
+ s=s:gsub('^%[%s*%d+%s*%]%s*',''):gsub('^%d+[%.%)]%s*','')
+ return (s:gsub('%s+',' '):gsub('%s*[:%.]+$',''):gsub('%s+%[[%d /]+%]$',''))
+end
 function P.menuIndex(style,title,body,kind)
- if not P.balance(title) or (style~=2 and style~=4 and style~=5) then return end
+ local patterns=menuLabels[kind]
+ if not patterns or type(body)~='string' or type(title)~='string' or (style~=2 and style~=4 and style~=5) then return end
+ if kind=='offline' then
+  local h=lower(P.clean(title)):gsub('%s+',' ')
+  if h~='информация' and h~='управление членами организации' then return end
+ elseif not P.balance(title) then return end
 
- local patterns={
-  slots='^%[%d+%]%s*посмотреть свободные вакансии',
-  salary='^%[%d+%]%s*изменить зарплат',
-  members='^%[%d+%]%s*управление членами организации'
- }
-
- local pattern=patterns[kind]
- if not pattern then return end
-
- local first=style==5 and 2 or 1
- local i=0
- local found=nil
- local verified=false
-
- for line in ((body or '')..'\n'):gmatch('([^\n]*)\n') do
-  i=i+1
-  local row=lower(P.clean(line))
-
-  if i>=first then
-   if row:match('^%[%d+%]%s*пригласить в организацию') then
-    verified=true
-   end
-
-   if row:match(pattern) then
-    if found~=nil then return end
-    found=i-first
+ -- A visible spacer occupies one position even if it contains only spaces or colour codes.
+ -- Only the column headings of DIALOG_STYLE_TABLIST_HEADERS are outside the list.
+ local index,found=style==5 and -1 or 0,nil
+ local blank=0
+ local rows=body:gsub('\r\n','\n'):gsub('\r','\n')
+ for raw in (rows..'\n'):gmatch('([^\n]*)\n') do
+  if index>=0 then
+   local label=menuLabel(raw)
+   if label=='' then blank=blank+1 end
+   for _,pattern in ipairs(patterns) do
+    if label:match(pattern) then
+     if found~=nil then P.trace('menu','%s: дубликат, стоп',kind);return nil,'duplicate' end
+     found=index
+     P.trace('menu','%s [%d] %s',kind,index,label:sub(1,62))
+     break
+    end
    end
   end
+  index=index+1
  end
-
- if verified then return found end
+ P.trace('menu','style=%d строк=%d пропусков=%d запрос=%s индекс=%s',style,index,blank,kind,tostring(found))
+ if found==nil then return nil,'missing' end
+ return found
 end
+
 local function rank(line)
  local num,rest=line:match('^%[(%d+)%]%s*(.+)$')
  if not num then return end

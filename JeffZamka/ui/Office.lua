@@ -83,7 +83,7 @@ local function prices(w,t)
   text('Доля на склад   '..p.pct..'%');return
  end
  if not t.edit then
-  local f={rev=t.rev,rows={},announce=I.new.bool(true),pct=buf(5,p.pct),min_family=buf(4,p.min_family),free_rank=buf(3,p.free_rank)}
+  local f={rev=t.rev,rows={},announce=I.new.bool(true),pct=buf(5,p.pct),min_family=buf(4,p.min_family),free_rank=buf(3,p.free_rank),inactive_days=buf(6,p.inactive_days or 60)}
   for i,v in ipairs(p.ranks) do
    f.rows[i]={buy=buf(16,v.buy),rent=buf(16,v.rent),buy_on=I.new.bool(v.buy_on),rent_on=I.new.bool(v.rent_on),diff=I.new.bool(v.diff)}
   end
@@ -101,10 +101,14 @@ local function prices(w,t)
  text('На склад, %');I.SameLine();field('pct',f.pct,52);I.SameLine()
  text('Семья от');I.SameLine();field('minimum',f.min_family,43);I.SameLine()
  text('Бесплатный ранг');I.SameLine();field('free',f.free_rank,43)
+ text('Неактив от, дней');I.SameLine();field('inactive_days',f.inactive_days,64)
+ I.SameLine();tint(w,'Порог для фильтра «Офлайн» от 1 до 3650 дней.')
  I.Checkbox(U.utf('Сделать объявление'),f.announce)
  if f.announce[0] then targets(w,t,f) end
  if btn('Сохранить условия##admin',208) then
-  local a={pct=tonumber(get(f.pct)),min_family=tonumber(get(f.min_family)),free_rank=tonumber(get(f.free_rank)),ranks={}}
+  local days=get(f.inactive_days)
+  if not days:match('^%d+$') or tonumber(days)<1 or tonumber(days)>3650 then t.note='Введите целое число дней от 1 до 3650.';return end
+  local a={inactive_days=tonumber(days),pct=tonumber(get(f.pct)),min_family=tonumber(get(f.min_family)),free_rank=tonumber(get(f.free_rank)),ranks={}}
   for i,r in ipairs(f.rows) do
    a.ranks[i]={buy=tonumber(get(r.buy)),rent=tonumber(get(r.rent)),buy_on=r.buy_on[0],rent_on=r.rent_on[0],diff=r.diff[0]}
   end

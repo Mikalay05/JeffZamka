@@ -35,7 +35,7 @@ end
 function C:busy()
  local a=self.app
  local d=a.logger.details
- return (a.desk and (a.desk.reports.export or a.desk.binder.pending or a.desk.binder.job or a.desk.binder.form))
+ return a.chooser or (a.desk and a.desk.receipt and a.desk.receipt.uploading) or (a.desk and (a.desk.reports.export or a.desk.binder.pending or a.desk.binder.job or a.desk.binder.form))
   or (a.access and (a.access.busy or a.access.lookup or a.access.form)) or a.sales.job or a.sales.after or a.sales.watching or a.ledger.busy or a.ledger.shots[1]
   or a.dialogs.job or a.family.task or d.pending or (d.waiting and d.waiting[1])
   or a.reference.job or a.reference.checking or a.reference.queue[1] or a.window.panel.open[0]
@@ -56,8 +56,7 @@ function C:launch(release)
  self.status=release and 'Загрузка архива и проверка SHA-256...' or 'Запрашиваю последний релиз GitHub...'
 end
 function C:command(x)
- local a=self.app.auth
-  if self.blocked or self.job or self.ready then return end
+ if self.blocked or self.job or self.ready then return end
  local repo=R.repository(x.repo)
  if x.action=='save' or x.action=='check' then
   self.release=nil
@@ -113,10 +112,9 @@ function C:update()
  local j=self.job
  local current=j or self.ready
  if not current then return end
- local a=self.app.auth
-  if j and os.time()-j.started>65 then
-  if j then pcall(function() j.worker:cancel(0) end) end
-self.job=nil;self.ready=nil;self.status='Превышено время ожидания GitHub. Повторите запрос.';return
+ if j and os.time()-j.started>65 then
+  pcall(function() j.worker:cancel(0) end)
+  self.job=nil;self.ready=nil;self.status='Превышено время ожидания GitHub. Повторите запрос.';return
  end
  if self.ready then return self:apply(self.ready) end
  local ok,state=pcall(function() return j.worker:status() end)

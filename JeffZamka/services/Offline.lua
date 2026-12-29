@@ -6,9 +6,46 @@ local function lines(s)
  for l in (s:gsub('\r','')..'\n'):gmatch('([^\n]*)\n') do local z=P.clean(l);if z~='' then v[#v+1]=z end end
  return v
 end
+-- This submenu has two complete labels. Its caption is cosmetic and may
+-- contain invisible formatting. A number or tab is not a row identifier.
+local function modeLabel(raw)
+ local s=P.lower(raw):gsub(':u%x+:',''):gsub('%s+','')
+ s=s:gsub('^%[%d+%][%.:%)]?',''):gsub('^%d+[%.:%)]?','')
+ s=s:gsub('%[%d+%]$',''):gsub('%(%d+%)$',''):gsub('[:%.]+$','')
+ if s=='игрокионлайн' then return 'online' end
+ if s=='игрокиофлайн' or s=='игрокиоффлайн' then return 'offline' end
+end
+local function modeIndex(style,body)
+ if (style~=2 and style~=4 and style~=5) or type(body)~='string' then return end
+ local v=lines(body:gsub('\r\n','\n'):gsub('\r','\n'))
+ local first=style==5 and 2 or 1
+ if #v~=first+1 then return end
+ local a,b=modeLabel(v[first]),modeLabel(v[first+1])
+ if a=='online' and b=='offline' then return 1 end
+ if a=='offline' and b=='online' then return 0 end
+end
 function O.now()
  if type(getGameTimer)=='function' then return getGameTimer()/1000 end
  return os.time()
+end
+local function lastDays(value)
+ local n,unit=P.lower(P.clean(value)):match('^(%d+)%s*([^%s]+)')
+ if not n then return end
+ if unit:match('^дн') or unit:match('^ден') or unit=='д' or unit=='д.' then return tonumber(n) end
+ if unit:match('^час') or unit=='ч' or unit=='ч.' then return math.floor(tonumber(n)/24) end
+ if unit:match('^мин') then return math.floor(tonumber(n)/1440) end
+end
+local function daysLeft(rank)
+ local days=P.lower(rank):match('(%d+)%s*д[не]')
+ return tonumber(days)
+end
+function O:filtered(filter,threshold)
+ local rows={}
+ for _,r in ipairs(self.all or {}) do
+  if (not self.inactive or (r.absent and r.absent>=threshold))
+   and (not self.noRent or r.days==nil) and r.nick:lower():find(filter,1,true) then rows[#rows+1]=r end
+ end
+ return rows
 end
 function O.read(style,title,body,id)
  if style~=5 then return end
@@ -33,7 +70,7 @@ function O.read(style,title,body,id)
    if not who then who,last,rank,avg=line:match('^([%w_]+)%s+(.+)%s+(%[%d+%].-)%s+(%[.+%])$') end
    if not who or #who>24 or not avg:find('%d') or not rank:find('%[%d+%]') then return end
    local n,rest=rank:match('^%[(%d+)%]%s*(.+)')
-   page.rows[#page.rows+1]={nick=who,last=P.clean(last),rank=P.clean(rank),no=tonumber(n),days=tonumber((rest or ''):match('%((%d+)%s+')),avg=P.clean(avg)}
+   page.rows[#page.rows+1]={nick=who,last=P.clean(last),rank=P.clean(rank),no=tonumber(n),days=daysLeft(rest or ''),absent=lastDays(last),avg=P.clean(avg)}
   else return end
  end
  if page.next and page.next~=#page.rows+(page.back and 1 or 0) then return end
@@ -58,15 +95,18 @@ function O:active(j)
 end
 function O:dialog(j,id,style,title,body)
  if not self:active(j) then return self:stopScan(j,'Чтение прервано') end
- local v=lines(body);local k=style==5 and 2 or 1
  local choice,nextPhase
- if (style==2 or style==4 or style==5) and j.phase=='root' and P.balance(title) then
-  choice,nextPhase=P.menuIndex(style,title,body,'members'),'mode'
- elseif (style==2 or style==4 or style==5) and j.phase=='mode' and #v==k+1
-  and P.lower(v[k] or ''):match('^%[?1[%]%.]?%s*игроки онлайн$')
-  and P.lower(v[k+1] or ''):match('^%[?2[%]%.]?%s*игроки офф?лайн$') then
-  choice,nextPhase=1,'page'
- elseif j.phase=='page' then
+ if j.phase=='root' then choice=P.menuIndex(style,title,body,'members');nextPhase='mode'
+ elseif j.phase=='mode' then
+  choice,nextPhase=modeIndex(style,body),'page'
+  P.trace('offline','mode id=%s стиль=%s байт=%d индекс=%s',tostring(id),tostring(style),#(body or ''),tostring(choice))
+  if choice==nil and id==1009 and style==2 then
+   -- Leave the dialog to the user. The ID alone never authorizes a click.
+   j.phase='manual';j.deadline=os.time()+15
+   self.note='Выберите «Игроки оффлайн» вручную. Жду список 15 сек.'
+   return
+  end
+ elseif j.phase=='page' or (j.phase=='manual' and id==567 and style==5) then
   local p=O.read(style,title,body,id)
   if not p and id==567 and style==5 then
    local s=self.app.storage
@@ -92,11 +132,13 @@ end
 function O:step(j)
  if not self:active(j) then return self:stopScan(j,'Нет ответа или сессия изменилась.') end
  if not self.app.window.open[0] or self.app.window.page~='offline' then return self:stopScan(j,'Остановлено') end
+ if j.phase=='manual' then return end
  if sampIsChatInputActive() or sampIsDialogActive() then return self:stopScan(j,'Появился диалог. Чтение остановлено.') end
  if j.phase=='launch' then j.phase='root';sampSendChat('/lmenu')
  elseif j.phase=='reply' and O.now()>=j.dueAt then
   local r=j.reply;j.reply=nil;j.phase=r.phase;j.deadline=os.time()+10
-  sampSendDialogResponse(r.id,1,r.row,'')
+  P.trace('offline','dialog=%d индекс=%d ожидание=%s',r.id,r.row,r.phase)
+  if sampSendDialogResponse(r.id,1,r.row,'')==false then self:stopScan(j,'Не удалось отправить ответ.') end
  end
 end
 return O

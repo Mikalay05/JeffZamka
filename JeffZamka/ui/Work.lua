@@ -120,7 +120,8 @@ function M.receipt(w,s)
  if btn('Копировать ID',143) then w.app:push('copy',c.id) end
  I.SameLine();text(c.id)
  text(U.present(c.deputy)..'    >    '..U.present(c.player)..'   '..(tonumber(c.player_id) and '['..c.player_id..']' or '')..'     Ранг '..U.present(c.rank_no)..'     Дней '..U.present(c.days))
- if tonumber(c.previous_rank) then raw(U.utf('Прежний ранг   ')..c.previous_rank..'   '..U.present(c.recovery)) end
+ if tonumber(c.previous_rank) then text('Прежний ранг   '..c.previous_rank) end
+ if type(c.recovery)=='string' and c.recovery~='' then raw(U.utf('Восстановление   ')..c.recovery) end
  if c.upgraded then
   tone(w,'Повышение    /    зачёт '..R.amount(c.credit or 0)..(tonumber(c.left_days) and ('    /    остаток '..c.left_days..' дн.') or ''),'accent')
  end
@@ -174,6 +175,10 @@ function M.receipt(w,s)
   if a.own and not c.archived and not s.uploading and not w.app.chooser then
    if btn((url=='' and 'Выбрать PNG' or '+ Ещё снимок')..'##file'..p.id,162) then
     d:push('pickPNG',{id=c.id,rev=c.proof_rev,proof=p.id,extra=url~=''})
+   end
+   I.SameLine()
+   if btn('Путь из буфера##clip'..p.id,150) then
+    d:push('pastePNG',{id=c.id,rev=c.proof_rev,proof=p.id,extra=url~=''})
    end
   end
   local n=0

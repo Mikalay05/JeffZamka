@@ -46,6 +46,7 @@ function Window:login()
  field('Токен',self.token,320,(imgui.InputTextFlags and imgui.InputTextFlags.Password or 0))
  if button('Подключиться',220) then self:tryLogin() end
  text(U.utf(self.app.auth.status))
+ if self.app.updates and self:group('github_login','Обновления GitHub') then require('JeffZamka.ui.Updates').draw(self,true) end
  require('JeffZamka.ui.People').request(self)
 end
 function Window:group(id,title)
@@ -608,7 +609,7 @@ function Window:draw()
  local pushed=self.theme:push()
  local rounded=imgui.StyleVar and imgui.StyleVar.FrameRounding and imgui.PushStyleVarFloat and imgui.PopStyleVar
  if rounded then imgui.PushStyleVarFloat(imgui.StyleVar.FrameRounding,5) end
- local visible=imgui.Begin('JEFFERSON     /     v'..(self.app.version or '15.3.1')..'###jeff15',self.open)
+ local visible=imgui.Begin('JEFFERSON     /     v'..(self.app.version or '15.3.4')..'###jeff15',self.open)
  local ok,err=true,nil
  if visible then ok,err=pcall(self.layout,self) end
  imgui.End()

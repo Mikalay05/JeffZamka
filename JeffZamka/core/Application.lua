@@ -1,3 +1,4 @@
+-- JEFF_MODULES_V2
 local Storage=require 'JeffZamka.core.Storage'
 local Http=require 'JeffZamka.services.Http'
 local Auth=require 'JeffZamka.services.Auth'
@@ -39,7 +40,6 @@ function Application:registerEvents()
   local deskOk,deskWhy=pcall(self.desk.observe,self.desk,text)
   if not deskOk then self.debug:error('Desk.message','Ошибка разбора события',deskWhy) end
   if self.access and self.access.lookup then pcall(self.access.onMessage,self.access,text) end
-  if self.reference then pcall(self.reference.saleMessage,self.reference,text) end
   if self.piar and self.piar.number then pcall(self.piar.message,self.piar,text) end
   local panel=self.window.panel
   if panel.open[0] and panel.probe.level then
@@ -62,14 +62,15 @@ function Application:registerEvents()
   local ok,err=pcall(self.logger.onMessage,self.logger,color,text);if not ok then self.debug:error('EventLogger.onMessage','Ошибка',err) end
   if deskOk and self.auth.ok and self.auth.connected and self.desk.chat:suppress(text) then return false end
  end
- sampev.onSendDialogResponse=function(id,button)
-  local j=self.sales.job
-  if j and j.phase=='offer' and id==j.confirmId then
-   if button==0 then self.sales:stop('Предложение отменено.')
-   elseif button==1 and (j.kind=='discount' or j.kind=='rent') then j.offerAt=os.time()+1 end
-  end
+ sampev.onSendDialogResponse=function(id,button,index)
+  return self.sales:response(id,button,index)
  end
  sampev.onShowDialog=function(id,style,title,b1,b2,text)
+  local parser=require 'JeffZamka.services.OrgParser'
+  parser.trace('open','окно=%s стиль=%s байт=%s',tostring(id),tostring(style),tostring(#(text or '')))
+  -- A new dialog replaces the previous one, including a timed-out confirmation.
+  self.sales.confirmation=nil
+  if self.sales:selfOffer(title,text) then return false end
   if self.desk.chat.pay then
    local ok,res=pcall(self.desk.chat.dialog,self.desk.chat,id,b1,text,b2,title,style)
    if not ok then self.desk.chat.pay=nil;self.debug:error('Chat.dialog','Ошибка',res)
@@ -226,7 +227,7 @@ function Application:update()
   if self.family then self.family:stop() end
   if self.window.panel.open[0] or self.window.panel.bound or self.window.panel.receipt then self.window.panel:reset() end
   if self.piar then self.piar:stop() end
-  self.reference.job=nil;self.reference.saleDue=nil
+  self.reference.job=nil
   if self.piar then
    self.piar.entrySeen=nil;self.piar.askedNumber=nil
    if self.piar.sync then self.piar.sync.checked=nil;self.piar.sync.nextAt=0 end

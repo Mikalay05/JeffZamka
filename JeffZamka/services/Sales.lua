@@ -27,6 +27,7 @@ function S:tag()
 end
 function S:stop(msg)
  local j=self.job
+ if j then P.trace('stop','%s/%s %s',tostring(j.kind),tostring(j.phase),msg or 'отменено') end
  if j and j.payment and msg then
   self.ledger:noticeFor(j.payment,j.submitted and 'Проверьте зачисление перед повтором' or 'Операция остановлена')
  end
@@ -35,14 +36,57 @@ function S:stop(msg)
 end
 function S:valid(j)
  local a=self.app.auth
- return a.ok and a.connected and a.roles.org and a.generation==j.gen and a.id==j.owner and sampGetGamestate()==3
-  and sampIsLocalPlayerSpawned() and me()==j.me and (not j.id or player(j.id)==j.nick)
+ if not (a.ok and a.connected and a.roles.org and sampGetGamestate()==3 and sampIsLocalPlayerSpawned()) then return false end
+ local name,myId=me()
+ if not name or name~=j.me or myId~=j.myId or name:lower()~=(a.gameNick or ''):lower() then return false end
+ if j.id and (not j.nick or j.id==myId or j.nick:lower()==name:lower()) then return false end
+ return a.generation==j.gen and a.id==j.owner and (not j.id or player(j.id)==j.nick)
+end
+-- A recognised sale dialog with conflicting details must not remain clickable.
+function S:reject(j,reason)
+ self:stop()
+ P.trace('reject','%s/%s %s',tostring(j.kind),tostring(j.phase),reason)
+ sampAddChatMessage('[Jeff] '..reason:sub(1,112),0xFF9977)
+ return false
+end
+function S:selfOffer(title,raw)
+ if not P.lower(P.clean(title)):find('подтверждение указанных данных',1,true) then return end
+ local n,id=me()
+ if T.toSelf(title,raw,n,id) then
+  self:stop()
+  P.trace('reject','Предложение самому себе: %s (%s)',n,tostring(id))
+  sampAddChatMessage('[Jeff] Предложение самому себе заблокировано. Проверьте список игроков.',0xFF9977)
+  return true
+ end
+end
+function S:response(id,button,index)
+ local j=self.job
+ P.trace('response','окно=%s кнопка=%s индекс=%s',tostring(id),tostring(button),tostring(index))
+ local pending=self.confirmation
+ if pending and pending.confirmId==id then
+  self.confirmation=nil
+  if pending~=j then
+   if button==1 then
+    sampAddChatMessage('[Jeff] Предложение устарело. Отправка отменена.',0xFF9977)
+    return false
+   end
+   return
+  end
+ end
+ if not j or j.phase~='offer' or id~=j.confirmId then return end
+ if button==0 then return self:stop('Предложение отменено.') end
+ if button~=1 or not j.checked or j.submittedOffer or os.time()>=j.deadline or not self:valid(j) then
+  return self:reject(j,'Подтверждение заблокировано. Сменился игрок, сессия или предложение.')
+ end
+ j.submittedOffer=true
+ if j.kind=='discount' or j.kind=='rent' then j.offerAt=os.time()+1 end
 end
 function S:command(j,phase,cmd)
  self.job=j;j.phase=phase;j.command=cmd;j.deadline=os.time()+60
 end
 function S:answer(j,id,index,input,phase)
  if not self:valid(j) then return self:stop('Сменился игрок или аккаунт.') end
+ P.trace('reply','%s -> %s, окно=%d индекс=%s ввод=%s',tostring(j.phase),phase,id,tostring(index),tostring(input or '-'))
  self.job=j;j.phase=phase;j.reply={id,1,index or 0,input or ''};j.deadline=os.time()+18
  return false
 end
@@ -152,7 +196,8 @@ function S:start(key,arg,buyerPlan,restore)
  if key=='collect_vize' and #args==0 and self.revoke and player(self.revoke.id)==self.revoke.nick then args[1]=tostring(self.revoke.id) end
  j.id=tonumber((args[1] or ''):match('^%d+$') or '')
  j.nick=player(j.id)
- if not j.nick or j.id==j.myId then return say('Укажите ID другого игрока в сети.') end
+ P.trace('start','/%s цель=%s(%s), мой ID=%s',key,tostring(j.nick),tostring(j.id),tostring(j.myId))
+ if not j.nick or j.id==j.myId or j.nick:lower()==j.me:lower() then return say('Укажите ID другого игрока в сети.') end
  local rank=tonumber(args[2])
  if key=='joffer' then return sampSendChat('/n '..j.nick..' | Введите /offer для покупки ранга!') end
  if key=='uninvsr' or key=='uninvrent' then
@@ -161,7 +206,7 @@ function S:start(key,arg,buyerPlan,restore)
   return sampSendChat('/uninvite '..j.id..' '..reason)
  end
  if key=='jrestore' then
-  if not j.previous_rank or not j.recovery or not valid(rank,1,10) then return say('Укажите ранг и причину восстановления.') end
+  if not j.recovery or not j.recovery:find('%S') or not valid(rank,1,10) then return say('Укажите ранг и причину восстановления.') end
   j.kind='reissue';j.rank=rank
   return self:command(j,'invite','/invite '..j.id)
  end
@@ -190,9 +235,10 @@ function S:start(key,arg,buyerPlan,restore)
    if #args~=3 or not valid(j.days,1,3660) or not j.total then return say('/jrenew ID дни сумма') end
   elseif #args~=1 then return say('/jdiscount ID') end
   self.d:start('member',j.id,j.nick)
-  if self.d.job then self.d.job.renew=j end
+  if self.d.job and self.d.job.kind=='member' and self.d.job.player==j.id and self.d.job.nick==j.nick then self.d.job.renew=j end
   return
  end
+ if key~='jrent' and key~='sr' then return say('Неизвестный вид сделки.') end
  j.kind=key=='jrent' and 'rent' or 'discount'
  j.days=args[4] and tonumber(args[4]) or 30
  j.rank=rank;j.total=T.money(args[3],true)
@@ -215,11 +261,17 @@ function S:start(key,arg,buyerPlan,restore)
    j.upgraded=restore.upgrade;j.quoted=true;j.credit=q.credit;j.left_days=q.left
   end
  end
+ P.trace('deal','%s ранг=%d срок=%d сумма=%.0f',j.kind,j.rank,j.days,j.total)
  self:command(j,'root','/lmenu')
 end
 function S:card(j,row,id,style,title,body)
  local name=P.clean(title):match('^([%w_]+)%s*|')
- if not name or name:lower()~=j.nick:lower() or not row.rankNumber or not self:valid(j) then return say('Проверьте карточку игрока.') end
+ if (j.kind~='renew' and j.kind~='loyal') or not row or row.id~=j.id or not row.nick or row.nick:lower()~=j.nick:lower()
+  or not name or name:lower()~=j.nick:lower() or not row.rankNumber or not self:valid(j) then
+  if name and P.lower(title):find('действие',1,true) then return self:reject(j,'Открылась чужая карточка. Продление остановлено.') end
+  return say('Проверьте карточку игрока.')
+ end
+ P.trace('renew','%s(%d) ранг=%d',j.nick,j.id,row.rankNumber)
  if j.kind=='loyal' then
   if row.rankNumber>6 or row.rankNumber<1 then return say('Льготное продление доступно для рангов 1-6.') end
   if row.rankNumber==6 and P.lower(row.tag or '')~=P.lower(self:tag()) then return say('У 6-го ранга нет тега вечной скидки. Продление отменено.') end
@@ -236,17 +288,27 @@ function S:choose(j,id,style,body,label,phase)
 end
 function S:prices(j,id,style,title,body)
  if style~=1 then return self:stop('Требуется окно ввода.') end
- if (j.kind=='renew' or j.kind=='loyal' or body:find('выбранный игрок',1,true)) and not T.target(body,j) then
-  return self:stop('Ник или ID не совпал.')
+ local validTarget,reason=T.check(body,j,j.phase)
+ if not validTarget then
+  if title:find('количество дней',1,true) or title:find('стоимость за день',1,true) then return self:reject(j,reason..' Ввод отменён.') end
+  return self:stop('Неизвестное окно. Сделка остановлена.')
  end
  if j.phase=='days' and title:find('количество дней',1,true) then
   local a,b=T.bounds(body,true)
   if not a or b>3660 then return self:stop('Не найдены границы дней.') end
+  P.trace('days','границы %d..%d',a,b)
   if j.kind=='loyal' then j.days=b end
   if not valid(j.days,a,b) then return self:stop('Доступно дней: '..a..' - '..b..'. Повторите с нужным сроком.') end
   return self:answer(j,id,0,tostring(j.days),'price')
  elseif j.phase=='price' and title:find('стоимость за день',1,true) then
-  local rate=T.plan(j,T.bounds(body,false))
+  local low,high=T.bounds(body,false)
+  if low then
+   P.trace('price','границы %d..%d, дней %d',low,high,j.days)
+   if j.kind~='loyal' and j.total<low*j.days then
+    return self:stop(('Минимум на %d дн. = %.0f. Указано %.0f за весь срок.'):format(j.days,low*j.days,j.total))
+   end
+  end
+  local rate=T.plan(j,low,high)
   if not rate then return self:stop('Проверьте стоимость и лимит за день.') end
   local extra=j.total-j.system
   if j.buyerPlan and j.buyerPlan~='all' and (j.buyerPlan<1 or j.buyerPlan>extra or j.buyerPlan>2147483647) then
@@ -266,19 +328,27 @@ local function saleList(title,step)
  end
  return name=='выбор ранга' or name=='выберите ранг' or name=='выбор ранга для продажи'
 end
-local function playerLine(line,j)
- local person=line:gsub('^%[%s*%d+%s*%]%s*','')
- local name,id=person:match('^([%w_]+)%s*%(%s*(%d+)%s*%)')
- if not name then name,id=person:match('^([%w_]+)%s*%[%s*(%d+)%s*%]') end
- return name==j.nick:lower() and tonumber(id)==j.id
-end
 local function rankLine(line,j)
  local number,rest=line:match('^%[%s*(%d+)%s*%]%s*(.*)$')
  if not number then return false end
  local rank=rest:match('^%[%s*(%d+)%s*%]')
  return tonumber(rank or number)==j.rank
 end
--- Dialogue 27300 is selectable. 25633 is the read-only /jslots report.
+-- The server can reuse 27300 for the player picker and move the rank
+-- chooser to another ID. Only accept a roster at the expected sale step.
+local function rankVacancies(j,id,style,title,raw)
+ if id==25633 or style~=5 or (j.kind~='rent' and j.kind~='discount') then return false end
+ if not title:match('^список%s+свободных%s+вакансий') then return false end
+ for line in raw:gmatch('[^\r\n]+') do
+  local h=P.lower(P.clean(line)):gsub(':u%x+:',''):gsub('%s+',' ')
+  if h~='' then
+   local ok=h:match('ранг.-ваканс')~=nil
+   P.trace('rank','окно=%d заголовок=%s таблица=%s',id,h:sub(1,54),tostring(ok))
+   return ok
+  end
+ end
+ return false
+end
 -- Use the item's position in the original list, never the sorted report index.
 function S:selectRank(j,id,style,raw,vacancies)
  local line
@@ -292,6 +362,7 @@ function S:selectRank(j,id,style,raw,vacancies)
  end
  local warning='Не удалось проверить слоты для ранга '..j.rank..'. Выбор отменён.'
  if not index then return self:stop(warning) end
+ P.trace('rank','ожидался=%d индекс=%d %s',j.rank,index,line:sub(1,64))
  if vacancies or line:find('/',1,true) then
   local pair=line:gsub('[\150\151]','-'):match('(%d+%s*/%s*[^%s%]]+)')
   if not pair then return self:stop(warning) end
@@ -310,26 +381,43 @@ end
 function S:onDialog(id,style,title,raw)
  local j=self.job
  if not j then return end
- if not self:valid(j) or j.command or j.reply or os.time()>=j.deadline then return self:stop('Операция прервана.') end
  local t=P.lower(P.clean(title))
+ local confirmation=t:find('подтверждение',1,true) and P.lower(P.clean(raw)):find('выбранный игрок',1,true)
+ if not self:valid(j) or j.command or j.reply or os.time()>=j.deadline then
+  if confirmation and j.rank then return self:reject(j,'Сессия или игрок изменились. Подтверждение заблокировано.') end
+  return self:stop('Операция прервана.')
+ end
+ if confirmation and j.rank and j.phase~='confirm' then return self:reject(j,'Внеочередное подтверждение. Сделка остановлена.') end
  local b=P.lower(P.clean(raw))
  local phase=j.phase
+ P.trace('dialog','%s/%s id=%d style=%d цель=%s(%s) ранг=%s',tostring(j.kind),phase,id,style,tostring(j.nick),tostring(j.id),tostring(j.rank))
  if phase=='root' and P.balance(title) then
-  if j.kind=='visa' or j.kind=='revoke' then
-   return self:choose(j,id,style,raw,function(s)return s:find('управление разрешениями',1,true) and s:find('vice city',1,true) end,'visaMenu')
-  end
-  return self:choose(j,id,style,raw,function(s)return s:find('продать ранг',1,true) end,'target')
+  local visa=j.kind=='visa' or j.kind=='revoke'
+  if not visa and j.kind~='discount' and j.kind~='rent' then return self:stop('Проверьте тип сделки.') end
+  local index=P.menuIndex(style,title,raw,visa and 'visa' or 'sale')
+  if index==nil then return self:stop('Нет однозначного пункта /lmenu. Выбор отменён.') end
+  return self:answer(j,id,index,nil,visa and 'visaMenu' or 'target')
  elseif phase=='target' and saleList(title,phase) then
-  return self:choose(j,id,style,raw,function(line) return playerLine(line,j) end,'rank')
- elseif phase=='rank' and id==27300 and style==5 and t:match('^список%s+свободных%s+вакансий') then
+  local index=T.playerIndex(style,raw,j)
+  if index==nil then return self:stop('Не удалось однозначно выбрать '..j.nick..' ('..j.id..').') end
+  return self:answer(j,id,index,nil,'rank')
+ elseif phase=='rank' and rankVacancies(j,id,style,t,raw) then
   return self:selectRank(j,id,style,raw,true)
  elseif phase=='rank' and id~=25633 and saleList(title,phase) then
+  if P.balance(title) and (style~=5 or not P.lower(P.clean(raw:match('[^\r\n]+') or '')):match('^ранг')) then
+   return self:stop('Ожидался список рангов. В меню банка ничего не выбрано.')
+  end
   return self:selectRank(j,id,style,raw,false)
  elseif phase=='days' or phase=='price' then return self:prices(j,id,style,t,b)
  elseif phase=='confirm' and t:find('подтверждение',1,true) then
-  if not T.confirm(b,j) then return self:stop('Не удалось сверить итог. Отмените предложение и проверьте параметры.') end
-  j.phase='offer';j.confirmId=id;j.deadline=os.time()+100
-  say('Сверьте сумму и нажмите Далее. Ожидаю подтверждение игрока.')
+  local matches,why=T.confirm(b,j)
+  if not matches then
+   if confirmation or t:find('подтверждение указанных данных',1,true) then return self:reject(j,why..' Отправка заблокирована.') end
+   return self:stop('Другое окно. Сделка остановлена.')
+  end
+  j.checked=true
+  j.phase='offer';j.confirmId=id;j.deadline=os.time()+100;self.confirmation=j
+  say(j.nick..' ['..j.id..'] / ранг '..j.rank..' / '..j.days..' дн. / '..j.system..'. Сверьте и нажмите Далее.')
   return
  elseif phase=='visaMenu' and t:find('разрешения на поездки в vice city',1,true) then
   return self:choose(j,id,style,raw,function(s)
@@ -349,6 +437,7 @@ function S:onDialog(id,style,title,raw)
  self:stop('Неожиданное окно ('..phase..', ID '..id..', стиль '..style..'): '..P.clean(title):sub(1,54))
 end
 function S:accepted(j)
+ P.trace('success','%s %s(%s) ранг=%s',tostring(j.kind),tostring(j.nick),tostring(j.id),tostring(j.rank))
  if j.kind=='free' or j.kind=='reissue' or j.kind=='discount' or j.kind=='rent' then require('JeffZamka.services.TimeMark').schedule(self.app) end
  self.job=nil
  local s=self.ledger:record(j)
@@ -362,8 +451,12 @@ function S:onMessage(text)
  local j=self.job
  if not j or j.command or j.reply or not self:valid(j) or os.time()>=j.deadline then return end
  if s:find('^%[Ошибка%]') then
+  P.trace('server','этап=%s %s',j.phase,s:sub(1,96))
   if j.kind=='discount' or j.kind=='rent' then
    local msg=P.lower(s)
+   if msg:find('игрок состоит в вашей организации',1,true) then
+    return self:stop('Сервер сообщает, что игрок уже в организации. Проверьте '..j.nick..' ('..j.id..').')
+   end
    if msg:find('ваканс',1,true) or msg:find('слот',1,true) or msg:find('свободных мест',1,true) then
     return self:stop('Ранг '..j.rank..': сервер отклонил продажу. Проверьте свободные слоты.')
    end
@@ -373,7 +466,14 @@ function S:onMessage(text)
   end
   return self:stop('Сервер сообщил об ошибке. Процесс остановлен.')
  end
- if j.phase=='offer' and T.accepted(s,j) then
+ if j.phase=='offer' then
+  local n,id=P.lower(s):match('^%[предложение%]%s+вы предложили игроку%s+([%w_]+)%((%d+)%)')
+  if n and (n~=j.nick:lower() or tonumber(id)~=j.id or tonumber(id)==j.myId) then
+   self:stop()
+   return sampAddChatMessage('[Jeff] Сервер назвал другого игрока! Не принимайте предложение. Запись и взнос отменены.',0xFF9977)
+  end
+ end
+ if j.phase=='offer' and j.checked and T.accepted(s,j) then
   return self:accepted(j)
  elseif j.phase=='visaDone' then
   local name=s:match('^%[Информация%]%s+Вы выдали разрешение на поездки в Vice City%s+([%w_]+)!$')
@@ -441,11 +541,13 @@ function S:update()
  if j.command then
   if sampIsDialogActive() or sampIsChatInputActive() then return end
   local cmd=j.command;j.command=nil
+  P.trace('send','%s ожидание=%s',cmd:match('^/%w+') or '-',j.phase)
   if j.phase=='pay' then j.sentAt=os.time() end
   if sampSendChat(cmd)==false then self:stop('Команда не отправлена.') end
  elseif j.reply then
   if sampIsDialogActive() then return self:stop('Открыт другой диалог.') end
   local r=j.reply;j.reply=nil
+  P.trace('send','dialog=%d button=%d index=%d ожидание=%s',r[1],r[2],r[3],j.phase)
   if j.phase=='paid' and not self.payments:prepare(j) then return self:stop('Сумма изменилась или не записана. Платёж отменён.') end
   if sampSendDialogResponse(unpack(r))==false then self:stop('Не удалось подтвердить отправку. Проверьте чат.')
   elseif j.phase=='revokeDone' then self:stop('Запрошен отзыв визы у '..j.nick..'. Проверьте ответ игры.') end

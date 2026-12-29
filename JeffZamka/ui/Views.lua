@@ -34,7 +34,7 @@ local function save(w)
 end
 function V.header(w)
  local s=V.get(w)
- if I.Button(U.utf('JEFF  '..(w.app.version or '15.3.1')..'  v'),I.ImVec2(148,29)) then w.profilesOpen=not w.profilesOpen end
+ if I.Button(U.utf('JEFF  '..(w.app.version or '15.3.4')..'  v'),I.ImVec2(148,29)) then w.profilesOpen=not w.profilesOpen end
  if w.profilesOpen then
   for _,p in ipairs(profiles) do
    if has(w,p[1]) then

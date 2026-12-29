@@ -95,7 +95,8 @@ local function reportBody(w,s,profile,kk)
      quick(p.url,'Взнос '..k,k)
     end
    end
-   if tonumber(row.previous_rank) then raw(U.utf('До восстановления    ')..row.previous_rank..'   '..U.present(row.recovery)) end
+   if tonumber(row.previous_rank) then text('Прежний ранг    '..row.previous_rank) end
+   if type(row.recovery)=='string' and row.recovery~='' then raw(U.utf('Восстановление    ')..row.recovery) end
   end
   if open then
    tone(w,row.stamp..'    '..U.present(row.deputy)..'  >  '..U.present(row.player)..'    '..R.kind(row.kind),'positive')
@@ -198,14 +199,23 @@ function UI.offline(w,s,d)
  local o=d.offline
  if btn('Прочитать /lmenu',184) then d:push('offline') end
  I.SameLine();tone(w,o.note or 'Только чтение. Выбор игрока откроет историю.')
+ local p=w.app.terms and w.app.terms.policy
+ local threshold=tonumber(p and p.inactive_days) or 60
+ if btn((o.inactive and '[x] ' or '[ ] ')..'Неактивные от '..threshold..' дн.##inactive',234) then
+  o.inactive=not o.inactive;o.index=1
+ end
+ I.SameLine()
+ if btn((o.noRent and '[x] ' or '[ ] ')..'Без аренды##norent',166) then o.noRent=not o.noRent;o.index=1 end
+ I.SameLine();tone(w,'Без аренды = в ранге нет срока в днях.')
  if not o.all then return end
  s.filter=s.filter or buf(25)
  text('Поиск');I.SameLine();field('filter',s.filter,172)
  local filter=read(s.filter):lower()
  if filter~=s.last then s.last=filter;o.index=1 end
- local rows={}
- for _,r in ipairs(o.all) do if r.nick:lower():find(filter,1,true) then rows[#rows+1]=r end end
+ if o.threshold~=threshold then o.index=1;o.threshold=threshold end
+ local rows=o:filtered(filter,threshold)
  local pages=math.max(1,math.ceil(#rows/14))
+ o.index=math.min(o.index,pages)
  I.SameLine();if btn('<',54) then o.index=math.max(1,o.index-1) end
  I.SameLine();text(o.index..' / '..pages);I.SameLine();if btn('>',54) then o.index=math.min(pages,o.index+1) end
  I.SameLine();tone(w,'Найдено   '..#rows)
@@ -214,6 +224,26 @@ function UI.offline(w,s,d)
   local r=rows[n]
   UI.name(w,r.nick,'off'..n,181);I.SameLine(199);text(r.last);I.SameLine(352);text(r.rank);I.SameLine(629);text(r.avg)
  end
+end
+-- The game renders :u...: tokens. ImGui needs its own coloured dots.
+local function quote(w,line,colour)
+ local pos=1
+ while true do
+  local first,last,code=line:find('(:u1f%x%x%x:)',pos)
+  if not first then break end
+  local green=code==':u1f7e2:'
+  if not green and code~=':u1f534:' then break end
+  if first>pos then tone(w,line:sub(pos,first-1),colour);I.SameLine(0,0) end
+  if I.GetWindowDrawList and I.GetCursorScreenPos and I.Dummy and I.GetTextLineHeight then
+   local h=I.GetTextLineHeight();local p=I.GetCursorScreenPos()
+   I.GetWindowDrawList():AddCircleFilled(I.ImVec2(p.x+h/2,p.y+h/2),h*0.36,green and 0xFF72CF36 or 0xFF5757EB,18)
+   I.Dummy(I.ImVec2(h,h))
+  else tone(w,'•',green and 'positive' or 'negative') end
+  pos=last+1
+  if pos>#line then return end
+  I.SameLine(0,0)
+ end
+ tone(w,line:sub(pos),colour)
 end
 function UI.binder(w,s,d)
  tone(w,'По прайсу БД    {Цена7}    {Выкуп5}    {Аренда7}    {Слот7}    {ЗП7}')
@@ -228,6 +258,14 @@ function UI.binder(w,s,d)
  local v=b.data
  if not v then return end
  tone(w,'Слоты   '..(v.ref.slots and v.ref.slots.at or '-')..'    /    ЗП   '..(v.ref.salary and v.ref.salary.at or '-')..' МСК    /    Версия '..v.rev)
+ if not v.ref.slots or not v.ref.slots.rows or not next(v.ref.slots.rows) then
+  tone(w,'В БД нет слотов. В справочнике нажмите «Записать слоты».','warning')
+ elseif not b:recentSlots() then
+  tone(w,'Слоты по последней записи БД. Для автопиара по рангам нужна свежая проверка.','warning')
+ end
+ if not v.ref.salary or not v.ref.salary.rows or not next(v.ref.salary.rows) then
+  tone(w,'В БД нет зарплат. Записать их может лидер или администратор БД.','warning')
+ end
  tone(w,'Обычный чат игры. Строки идут раз в 2 секунды. Отдельный ранг   /zp7')
  local f=b.form
  if v.editable and not f and btn('Изменить общий текст',226) then
@@ -241,7 +279,7 @@ function UI.binder(w,s,d)
    text(tostring(i));I.SameLine(34);field('phrase'..i,p,650)
    if i==7 or (I.IsItemActive and I.IsItemActive()) then
     local ok,preview=pcall(function()return b:expand(require('encoding').UTF8:decode(read(p),'CP1251'),i<=8 and i or nil,i<=8) end)
-    if ok then tone(w,preview,#preview>144 and 'warning' or 'positive') end
+    if ok then quote(w,preview,#preview>144 and 'warning' or 'positive') end
    end
   end
   if btn('Сохранить для всех',196) and not b.busy then
@@ -254,9 +292,9 @@ function UI.binder(w,s,d)
    if btn('/zp'..i,75) then d:push('zp',{rank=i}) end
    I.SameLine(91)
    local available=b:free(i)
-   tone(w,b:price(i):gsub('^:u%x+: ',''),available==true and 'positive' or available==false and 'negative' or 'muted')
+   quote(w,b:price(i),available==true and 'positive' or available==false and 'negative' or 'muted')
   end
-  for i=9,#v.phrases do text(b:expand(require('encoding').UTF8:decode(v.phrases[i],'CP1251'))) end
+  for i=9,#v.phrases do quote(w,b:expand(require('encoding').UTF8:decode(v.phrases[i],'CP1251')),'text') end
  end
 end
 function UI.chat(w,s,d)

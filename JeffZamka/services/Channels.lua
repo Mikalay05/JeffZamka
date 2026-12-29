@@ -227,9 +227,9 @@ function C:post(x)
  local cp=require('encoding').UTF8:decode(x.line,'CP1251')
  if #cp+#prefix>144 or U.utf(cp)~=x.line then self.note='Лимит 144 байта с командой. Проверьте символы.';return end
  if sampIsDialogActive() or sampIsChatInputActive() or (isPauseMenuActive and isPauseMenuActive()) then self.note='Закройте диалог или чат игры.';return end
- if x.tab=='vr' and a.piar and a.piar.vr then self.note='Дождитесь завершения автопиара.';return end
  local vr=x.tab=='vip' or x.tab=='vr'
  if vr then
+  if a.piar and a.piar.vr then self.note='Дождитесь завершения автопиара.';return end
   if self:waiting() then self.note='Дождитесь отправки прошлого /vr.';return end
   self.pay={mode=x.tab=='vr' and 'pay' or 'decline',expires=os.time()+6,gen=a.auth.generation}
  end
@@ -246,22 +246,23 @@ function C:dialog(id,b1,body,b2,title,style)
  local p=self.pay
  if not p then return end
  local a=self.app
- if os.time()>=p.expires or p.gen~=a.auth.generation then self.pay=nil;return end
+ if os.time()>=p.expires or p.gen~=a.auth.generation or not a.auth.ok or not a.auth.connected then self.pay=nil;return end
  local A=require 'JeffZamka.services.AutoPiar'
- local kind,amount=A.adDialog(b1,b2,body)
+ local kind,amount=A.adDialog(b1,b2,body,id,style,title)
  if not kind or (kind=='ask' and p.asked) then return end
  local button=0
  if p.mode=='pay' then
-  if a.piar and a.piar.dump then a.piar:dump(id,b1,b2,style,title,body) end
+  if a.piar and a.piar.dump then pcall(a.piar.dump,a.piar,id,b1,b2,style,title,body) end
   local limit=a.piar and a.piar:paymentLimit() or 0
   local why=limit==0 and 'Автооплата выключена.' or (not amount or amount<=0) and 'Цена не распознана.' or
+    (p.asked and p.amount~=amount) and 'Цена рекламы изменилась.' or
     amount>limit and ('Цена $'..amount..' выше лимита $'..limit..'.')
   if why then self.pay=nil;self.note=why..' Решите в окне игры.';return end
   button=1
  end
  local ok,res=pcall(sampSendDialogResponse,id,button,0,'')
  if not ok or res==false then self.pay=nil;self.note='Ответьте в окне игры вручную.';return end
- if button==1 and kind=='ask' then p.asked=true else self.pay=nil end
+ if button==1 and kind=='ask' then p.asked=true;p.amount=amount;p.expires=os.time()+8 else self.pay=nil end
  self.note=button==1 and 'Реклама подтверждена.' or 'Отправлено без оплаты.'
  return false
 end

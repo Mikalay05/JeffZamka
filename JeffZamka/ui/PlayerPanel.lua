@@ -157,13 +157,12 @@ function Panel:tint(s,k) self.app.window.theme:text(U.utf(s),k) end
 function Panel:request(key,arg,plan,confirm,pay,quote)
  local r={id=self.bound,nick=self.nick,gen=self.app.auth.generation,key=key,arg=arg or '',plan=plan,
   sale=pay and self.sale.body.id or nil,confirm=confirm}
- if (self.restore[0] or key=='jrestore') and (key=='jrestore' or key=='rrank' or key=='sr' or key=='jrent' or key=='freeinv' or key=='jrenew' or key=='jdiscount') then
-  local prev=number(self.prev)
+ if key=='jrestore' or (self.restore[0] and (key=='rrank' or key=='sr' or key=='jrent' or key=='freeinv')) then
   local reason=self.cause and (self.cause=='Другое' and value(self.why) or U.utf(self.cause))
-  if not prev or prev<1 or prev>10 or not reason or reason=='' or reason:find('[%c<>]') or #reason:gsub('[\128-\191]','')>120 then
-   self.status='Укажите прежний ранг 1-10 и причину до 120 знаков.';return
+  if not reason or not reason:find('%S') or reason:find('[%c<>]') or #reason:gsub('[\128-\191]','')>120 then
+   self.status='Укажите причину восстановления до 120 знаков.';return
   end
-  r.restore={rank=prev,reason=reason}
+  r.restore={reason=reason}
  end
  if self.app.terms and (key=='sr' or key=='jrent' or key=='freeinv') then
   local b=r.restore or {};r.restore=b;b.rev=self.app.terms.rev
@@ -209,6 +208,7 @@ function Panel:run(r)
   if not app.auth.canLog or app.sales.job or app.dialogs.job or sampIsDialogActive() then return say('Нет доступа или меню занято.') end
   return app.logger.details:test(tostring(r.id))
  end
+ if not r.sale and tonumber(tostring(r.arg):match('^%d+'))~=r.id then return say('ID команды не совпал с карточкой.') end
  return app.sales:start(r.key,r.arg,r.plan,r.restore)
 end
 function Panel:estimate(mode)
@@ -219,6 +219,7 @@ function Panel:estimate(mode)
  if v and (v.untilTime<os.time() or v.id~=self.bound or v.nick~=self.nick) then v=nil end
  local source='buy'
  if self.upgrade[0] then
+  if not prior or prior<1 or prior>8 then return nil,'Для повышения укажите прошлый ранг.' end
   if v and v.rank~=prior then return nil,'Прошлый ранг отличается от /members.' end
   if v then source=v.source end
   if mode=='rent' and not v then return nil,'Обновите данные /members до увольнения игрока.' end
@@ -230,15 +231,18 @@ function Panel:estimate(mode)
 end
 function Panel:trade(key)
  local id=self.bound
+ if self.dirtyId or number(self.id)~=id or not self.nick then
+  self.status='Дождитесь загрузки выбранного игрока.';return
+ end
  local rank,days,total=number(self.rank),number(self.days),amount(self.price,true)
  local quote,why,confirm
+ if key~='jrenew' and self.upgrade[0] and not self.app.terms then self.status='Для повышения нужен прайс БД.';return end
  if key~='jrenew' and self.app.terms and (self.mode or self.upgrade[0] or value(self.price)=='') then
   local mode=key=='jrent' and 'rent' or 'buy'
   if self.mode and self.mode~=mode then self.status='Выбран другой вид продажи. Смените вариант в прайсе.';return end
   quote,why=self:estimate(mode)
   if not quote then self.status=why;return end
   total=quote.total;days=quote.days
-  confirm=self.nick..'    /    '..rank..' ранг    /    '..days..' дн.    /    к оплате '..money(total)
  end
  if key~='jrenew' and (not rank or rank<1 or rank>10) then self.status='Укажите ранг от 1 до 10.';return end
  if not days or days<1 or days>3660 then self.status='Укажите число дней.';return end
@@ -249,6 +253,10 @@ function Panel:trade(key)
   if not plan or (plan~='all' and (plan>total or plan>2147483647)) then
    self.status='Проверьте сумму покупателя. Пример: 200кк.';return
   end
+ end
+ if key=='jrent' or key=='jrenew' or key=='sr' then
+  local action=key=='jrent' and 'Аренда' or key=='jrenew' and 'Платное продление' or 'Выкуп'
+  confirm=action..'   /   '..self.nick..' ['..id..']'..(key=='jrenew' and '' or '   /   ранг '..rank)..'   /   '..days..' дн.   /   '..money(total)
  end
  local arg=key=='jrenew' and (id..' '..days..' '..total) or (id..' '..rank..' '..total..' '..days)
  self:request(key,arg,plan,confirm,nil,quote)
@@ -306,7 +314,7 @@ function Panel:actions()
  if scope~='extend' then
  imgui.Checkbox(U.utf('Восстановление'),self.restore);imgui.SameLine()
  if imgui.Checkbox(U.utf('Повышение'),self.upgrade) and self.upgrade[0] and t and t.previous and t.previous.id==self.bound and t.previous.nick==self.nick and t.previous.untilTime>=os.time() then set(self.prev,tostring(t.previous.rank)) end
- if self.restore[0] or self.upgrade[0] then field('Прошлый ранг',self.prev,52) end
+ if self.upgrade[0] then field('Прошлый ранг',self.prev,52) end
  if self.upgrade[0] or self.mode then
   local mode=self.mode or ((number(self.rank) or 0)>6 and 'rent' or 'buy')
   local q,why=self:estimate(mode)
@@ -325,7 +333,7 @@ function Panel:actions()
    if not k or k<1 or k>10 then self.status='Выберите ранг для выдачи.'
    else self:request('jrestore',id..' '..k,nil,'Пригласить '..self.nick..' и выдать ранг '..k..' без оплаты?') end
   end
-  self:tint('При продаже прежний ранг и причина запишутся в карточку сделки.','muted')
+  self:tint('Для восстановления нужна причина. Прошлый ранг нужен для повышения.','muted')
  end
  if btn('Уволить для покупки',211) then self:request('uninvsr',id,nil,'Уволить '..self.nick..' ['..id..'] по причине покупки ранга?') end
  if self.app.desk then
@@ -340,7 +348,7 @@ function Panel:actions()
  end
  if scope~="sale" or self.layout==2 then
  if btn('Продлить за плату',211) then self:trade('jrenew') end
- imgui.SameLine();if btn('Продлить по скидке',211) then self:request('jdiscount',id) end
+ imgui.SameLine();if btn('Продлить по скидке',211) then self:request('jdiscount',id,nil,'Льготное продление для '..self.nick..' ['..id..']?') end
  imgui.SameLine();if btn('Напомнить про /offer',211) then self:request('joffer',id) end
  end
  end
