@@ -15,10 +15,14 @@ function A.draw(w)
  w:heading('Дополнения')
  for _,k in ipairs({'chat','piar'}) do
   local v=w.app.desk.addons[k]
-  if v and V.visible(w,k) then
+  if v and (V.visible(w,k) or (k=='chat' and V.show(w,'extra'))) then
    w.theme:text(U.utf(v.name),'accent')
    I.TextUnformatted(U.utf(v.about))
-   if I.Button(U.utf('Открыть##mod'..k),I.ImVec2(156,28)) then w.page=k end
+   if k=='chat' then
+    if I.Button(U.utf(w.settings.chatOff and 'Включить чат' or 'Выключить чат'),I.ImVec2(156,28)) then w.app.desk:push('prefs',{key='off'}) end
+    if not w.settings.chatOff then I.SameLine() end
+   end
+   if V.visible(w,k) and I.Button(U.utf('Открыть##mod'..k),I.ImVec2(156,28)) then w.page=k end
    I.Separator()
   end
  end

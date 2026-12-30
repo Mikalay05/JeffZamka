@@ -13,7 +13,7 @@ function Http:createRunner()
     self.debug:trace('Http.createRunner','Создаём HTTPS worker')
     return effil.thread(function(url,key,token,body,ca,file,sale,proof,extra)
     local ok,code,out,err,rid,edge=pcall(function()
-        local https=require 'ssl.https'; local ltn12=require 'ltn12'; https.TIMEOUT=15
+        local https=require 'ssl.https'; local ltn12=require 'ltn12'; https.TIMEOUT=url:match('/jeff%-table$') and 30 or 15
         local headers={['apikey']=key,['x-deputy-token']=token,['Content-Type']='application/json; charset=utf-8'}
         local source
         if file then
@@ -82,7 +82,9 @@ function Http:start()
  if not self.runner then local made,r=pcall(self.createRunner,self);if not made then self:complete(req,0,'','worker_init_failed');return end;self.runner=r end
  local endpoint=URL
  local b=req.body
- if b.action=='access' then
+ if b.action=='table' then
+  endpoint=URL:gsub('fam%-events$','jeff-table')
+ elseif b.action=='access' then
   endpoint=URL:gsub('fam%-events$','jeff-access')
  elseif b.action=='control' or b.action=='sheet' or b.action=='team' or b.action=='receipt' or b.action=='binder' or b.action=='trade_report' or b.action=='field_log' or b.action=='piar_sync' or b.action=='piar_save' or b.action=='reference_status' or b.action=='reference_save' or b.action=='sale_save' or b.action=='deposit_save' or b.action=='sales_list' or b.action=='photo' then
   endpoint=URL:gsub('fam%-events$','jeff-sales')

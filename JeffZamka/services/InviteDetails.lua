@@ -20,6 +20,7 @@ function Details:notify(id,nick,level,state)
  local now=os.time()
  for key,n in pairs(self.notices) do if n.expires<=now then self.notices[key]=nil end end
  local n={nick=nick,level=level,state=state,expires=now+(level and 6 or 8),owner=self.queue.auth.id}
+ if self.notices[id] then n.picture=self.notices[id].picture end
  self.notices[id]=n;self.notice=n
 end
 local function ownId()
@@ -96,6 +97,7 @@ function Details:prepare(item,s)
  self.waiting[#self.waiting+1]=task
  self.lastLookup='pending'
  self:notify(item.event_id,player,nil,'Проверяю уровень...')
+ self.notice.picture=require('JeffZamka.services.Places').picture(item.invite_details)
 end
 local function say(s) sampAddChatMessage('[Jeff ID] '..s,0x80EFD5) end
 function Details:test(arg)

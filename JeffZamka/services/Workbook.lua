@@ -101,6 +101,11 @@ local function add(z,r)
  end
  row(page,vals,
   {[7]=1,[8]=1,[10]=1,[11]=1,[12]=1,[13]=1,[14]=1,[19]=1,[20]=1})
+ for _,e in ipairs(r.extra_shots or {}) do
+  local role=U.utf('Инвайт')
+  for _,p in ipairs(deposits) do if p.id==e.proof then role=p.payer end end
+  row(z.pays,{r.deputy,r.player,role,r.stamp,'',U.utf('Доп. снимок'),e.url,id},{})
+ end
  for _,p in ipairs(deposits) do row(z.pays,{r.deputy,r.player,p.payer,p.stamp,p.amount,U.utf(p.via=='chat' and 'Чат' or 'Вручную'),p.url,id},{[5]=1}) end
 end
 local function closeSheet(z,p)

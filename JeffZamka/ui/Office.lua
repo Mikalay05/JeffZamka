@@ -140,6 +140,23 @@ local function card(w,t,m,history)
  else tint(w,'Ознакомлен    '..m.read) end
  I.Spacing()
 end
+function X.required(w)
+ local t=w.app.terms
+ w:heading('Новые объявления   /   Осталось прочитать '..t.remaining)
+ tint(w,'Подтвердите прочтение каждой новости. Весь список хранится в разделе «Новости».','accent')
+ if t.busy or t.queued then tint(w,'Обновление...') elseif t.note then tint(w,t.note) end
+ for _,m in ipairs(t.unread) do card(w,t,m,false) end
+ I.Separator()
+ tint(w,'Если надо срочно вернуться в игру, введите «отложить новости». Они появятся через 5 минут.')
+ t.deferInput=t.deferInput or buf(80)
+ field('snooze',t.deferInput,280)
+ if get(t.deferInput)==U.utf('отложить новости') then
+  I.SameLine()
+  if btn('Отложить на 5 минут',206) then
+   t.locked=false;t.snooze=os.time()+300;t.deferInput=nil;w.open[0]=false;w.page=t.previous or 'today'
+  end
+ end
+end
 function X.draw(w)
  local t=w.app.terms
  if not t then return end

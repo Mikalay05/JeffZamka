@@ -23,6 +23,7 @@ end
 function T.tick(app)
  local p=app.timePending
  if p.gen~=app.auth.generation or not app.auth.connected or os.time()>p.untilTime then app.timePending=nil;return end
+ if app.ledger and app.ledger.shots and app.ledger.shots[1] and not app.ledger.shots[1].file then return end
  if sampIsDialogActive() or sampIsChatInputActive() or not sampIsLocalPlayerSpawned() or (isPauseMenuActive and isPauseMenuActive())
   or (app.sales and app.sales.job) or (app.dialogs and app.dialogs.job) then return end
  app.timePending=nil;app.timeSent=os.time();sampSendChat('/time')

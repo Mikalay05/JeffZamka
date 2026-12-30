@@ -15,7 +15,7 @@ local function has(w,k)
  return r[k]
 end
 function V.show(w,k) return has(w,k) and V.get(w)[k]~=false end
-local gates={people='leader accessAdmin',admin='admin',leader='leader',sales='org admin leader accessAdmin',
+local gates={places='family',people='leader accessAdmin',admin='admin',leader='leader',sales='org admin leader accessAdmin',
  receipt='org family admin leader accessAdmin',binder='org leader accessAdmin',reference='org leader accessAdmin',
  offline='org',profile='org family leader accessAdmin admin',team='org family leader accessAdmin admin',
  journals='org family leader accessAdmin admin',report='org family admin leader accessAdmin',
@@ -34,7 +34,7 @@ local function save(w)
 end
 function V.header(w)
  local s=V.get(w)
- if I.Button(U.utf('JEFF  '..(w.app.version or '15.3.4')..'  v'),I.ImVec2(148,29)) then w.profilesOpen=not w.profilesOpen end
+ if I.Button(U.utf('JEFF  '..(w.app.version or '15.6.2')..'  v'),I.ImVec2(148,29)) then w.profilesOpen=not w.profilesOpen end
  if w.profilesOpen then
   for _,p in ipairs(profiles) do
    if has(w,p[1]) then

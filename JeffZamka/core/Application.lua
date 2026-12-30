@@ -167,6 +167,21 @@ function Application:processIntent(i)
  elseif i.kind=='copy' then
   if type(setClipboardText)=='function' then setClipboardText(i.data)
   elseif type(require('mimgui').SetClipboardText)=='function' then require('mimgui').SetClipboardText(i.data) end
+ elseif i.kind=='tableSetting' or i.kind=='explainSetting' then
+  local w=self.window;local isTable=i.kind=='tableSetting'
+  local key=isTable and 'tableEnabled' or 'explainSale'
+  local prev=w.settings[key];local enabled=i.data==true
+  w.settings[key]=enabled
+  local ok=self.storage:saveJson(self.storage.settings,w.settings)
+  if not ok then w.settings[key]=prev end
+  w[key][0]=w.settings[key]~=false
+  if isTable then
+   if ok and not enabled and self.csv then self.csv.publish=nil end
+   w.tableNote=not ok and 'Ошибка записи' or enabled and 'Кнопка доступна в итоговом отчёте.' or 'Отключено. Уже отправленный запрос может завершиться.'
+  else
+   if ok then w.panel.explain[0]=enabled end
+   w.tradeStatus=not ok and 'Ошибка записи' or enabled and 'Пояснения включены. Сохранено.' or 'Пояснения отключены. Сохранено.'
+  end
  elseif i.kind=='salesSettings' then
   local t=i.data
 
@@ -177,10 +192,11 @@ function Application:processIntent(i)
   local cfg=self.window.settings
   local nextCfg={}
   for k,v in pairs(cfg) do nextCfg[k]=v end
-  nextCfg.sharePercent=nil;nextCfg.freeRank=nil;nextCfg.discountTag=t.tag;nextCfg.autoUpload=t.upload;nextCfg.autoPayConfirmed=t.autopay==true
+  nextCfg.sharePercent=nil;nextCfg.freeRank=nil;nextCfg.discountTag=t.tag;nextCfg.autoUpload=t.upload;nextCfg.autoPayConfirmed=t.autopay==true;nextCfg.explainSale=t.explainSale~=false
   if self.storage:saveJson(self.storage.settings,nextCfg) then
    cfg.sharePercent=nil;cfg.freeRank=nil
    for k,v in pairs(nextCfg) do cfg[k]=v end
+   self.window.explainSale[0]=cfg.explainSale;self.window.panel.explain[0]=cfg.explainSale
    self.window.tradeStatus='Сохранено'
   else self.window.tradeStatus='Ошибка записи' end
  elseif i.kind=='theme' then
@@ -209,7 +225,7 @@ function Application:update()
   if self.piar then self.piar:reset() end
   if self.activity then self.activity.goalRow=nil;self.activity.congrats=nil;self.activity.goalBar=nil;self.activity.current=nil;self.activity.last=nil end
   self.ledger.page=nil;self.ledger.selected=nil;self.ledger.status=nil;self.window.link=nil;self.window.expand=nil
-  self.sales:stop();self.sales.after=nil;self.sales.revoke=nil
+  self.sales:stop();self.sales.after=nil;self.sales.revoke=nil;self.sales.payments.review=nil
   if self.family then self.family:stop() end
   self.sales.watching=nil;self.ledger.notice=nil;self.window.panel:reset();self.dialogs.values.member=nil
  end
@@ -222,7 +238,7 @@ function Application:update()
  if not isSampAvailable() or sampGetGamestate()~=3 then
   if not self.desk.away then self.desk:reset();self.desk.away=true end
   if self.sales.job or self.sales.after or self.dialogs.job then self.sales:stop();self.sales.after=nil;self.dialogs:stop() end
-  self.sales.watching=nil;self.ledger.notice=nil
+  self.sales.watching=nil;self.ledger.notice=nil;self.sales.payments.review=nil;self.sales.explain=nil
   if self.activity then self.activity.last=nil;self.activity.current=nil end
   if self.family then self.family:stop() end
   if self.window.panel.open[0] or self.window.panel.bound or self.window.panel.receipt then self.window.panel:reset() end
@@ -256,7 +272,7 @@ function Application:update()
   local ok,err=pcall(panel.update,panel)
   if not ok then panel:reset();self.debug:error('PlayerPanel','Ошибка выбора',err) end
  end
- if self.sales.job or self.sales.after or self.sales.watching or self.ledger.notice then
+ if self.sales.job or self.sales.after or self.sales.explain or self.sales.watching or self.sales.payments.review or self.ledger.notice then
   local ok,err=pcall(self.sales.update,self.sales)
   if not ok then self.sales:stop();self.sales.after=nil;self.sales.watching=nil;self.ledger.notice=nil;self.debug:error('Sales.update','Ошибка',err) end
  end

@@ -18,10 +18,14 @@ local function field(s,b,w,flags)
 end
 function Window.new(app)
  local settings=U.decode(app.storage:read(app.storage.settings)) or {}
+ if settings.explainSale==nil then settings.explainSale=true end
+ if settings.tableEnabled==nil then settings.tableEnabled=true end
+ if settings.chatOff==nil then settings.chatOff=true end
  if settings.autoPayConfirmed==nil then settings.autoPayConfirmed=true end
  local policy=app.storage:read(app.storage.root..'README.txt') or U.utf('Файл JeffZamka/README.txt не найден')
  local now=os.time()+10800
- return setmetatable({app=app,panel=Panel.new(app),autopay=imgui.new.bool(settings.autoPayConfirmed==true),policy=policy,
+ return setmetatable({app=app,panel=Panel.new(app,settings),explainSale=imgui.new.bool(settings.explainSale~=false),
+  tableEnabled=imgui.new.bool(settings.tableEnabled~=false),autopay=imgui.new.bool(settings.autoPayConfirmed==true),policy=policy,
   tag=buffer(80,settings.discountTag or U.utf('Вечная скидка')),upload=imgui.new.bool(settings.autoUpload==true),
   source='db',searchTrade=buffer(28,''),tradeDay=buffer(14,''),tradeKind='all',byDeputy=imgui.new.bool(false),tradeOffset=0,localOffset=0,
   goal=buffer(6,settings.goalMinutes or 120),activeOnly=imgui.new.bool(settings.activeOnly==true),goalOverlay=imgui.new.bool(settings.goalOverlay~=false),
@@ -84,6 +88,14 @@ function Window:settingsPage()
   require('JeffZamka.ui.Piar').settings(self)
  end
  if a.roles.org and self:group('sales','Продажи, склад и снимки') then self:tradeSettings() end
+ if (a.roles.org or a.roles.leader or a.roles.accessAdmin) and self:group('table','Итоговый отчёт и Google Таблицы') then
+  if imgui.Checkbox(U.utf('Разрешить загрузку выбранных сделок в Google Таблицы'),self.tableEnabled) then
+   self.app:push('tableSetting',self.tableEnabled[0])
+  end
+  label('Сверка открывается по кнопке. Запись только после подтверждения списка.')
+  label('Excel и CSV доступны независимо от этой настройки.')
+  if self.tableNote then label(self.tableNote) end
+ end
  if self:group('day','Активность и карточка игрока') then
  field('Отправка, сек.',self.sync,80);imgui.SameLine();field('АФК без ввода, сек.',self.idle,80)
  field('Цель за день, мин. (0 отключает)',self.goal,70)
@@ -158,10 +170,14 @@ function Window:tradeSettings()
  field('Тег скидки',self.tag,235)
  label('Процент берётся с системной суммы. Доплата учитывается отдельно.')
  imgui.Checkbox(U.utf('Автоматически вносить мою долю после продажи'),self.autopay)
+ if imgui.Checkbox(U.utf('Объяснять покупателю оплату в /n после подтверждения'),self.explainSale) then
+  self.app:push('explainSetting',self.explainSale[0])
+ end
+ label('Сохраняется сразу. Для одной сделки измените в карточке. Остановить — F12.')
  imgui.Checkbox(U.utf('Отправлять новые снимки на ImgBB автоматически'),self.upload)
  self.theme:text(U.utf('Весь экран игры будет доступен по ссылке. Проверьте, что видно в чате.'),'warning')
  if button('Сохранить условия',195) then
-  self.app:push('salesSettings',{tag=value(self.tag),upload=self.upload[0],autopay=self.autopay[0]})
+  self.app:push('salesSettings',{tag=value(self.tag),upload=self.upload[0],autopay=self.autopay[0],explainSale=self.explainSale[0]})
  end
  if self.tradeStatus then label(self.tradeStatus) end
  label('Автовзнос вашей доли: '..(self.settings.autoPayConfirmed and 'вкл.' or 'выкл.')..'   /avtopayfam')
@@ -530,36 +546,42 @@ local function navigation(w)
  local a=w.app.auth
  V.header(w)
  imgui.Spacing()
+ local group
+ local function section(title) group=title end
+ local function showGroup()
+  if not group then return end
+  imgui.Spacing();w.theme:text(U.utf(group),'muted');group=nil
+ end
  local function item(id,name)
   if not V.visible(w,id) then return end
-  if w:tab(name,id,w.page,148) then w.page=id;w.link=nil;if id=='sales' and w.source=='db' then w:salesSearch(0) end end
- end
- if (V.show(w,'org') or V.show(w,'family')) and button('Игрок   Alt+J',148) then w.app:push('playerWindow',false) end
- if w.app.terms then item('office','Новости   '..w.app.terms.remaining);item('prices','Цены рангов') end
- item('today','Мой день')
- if w.app.desk and w.app.desk.addons then item('addons','Дополнения') end
- if w.app.desk then
-  item('team','Активность замов')
-  if not w.settings.chatOff then item('chat','Чат') end
-  item('receipt','Карточка сделки')
-  item('profile','История игрока')
-  if a.roles.org then item('offline','Офлайн') end
-  if a.roles.org or a.roles.leader or a.roles.accessAdmin then item('binder','Биндер ЗП') end
-  if a.roles.org or a.roles.family or a.roles.leader or a.roles.admin or a.roles.accessAdmin then item('report','Итоговый отчёт') end
- end
- if a.roles.org or a.roles.leader or a.roles.accessAdmin then item('reference','Справочник') end
- if a.roles.org or a.roles.family or a.roles.leader then item('piar','Автопиар') end
- if a.roles.org or a.roles.leader or a.roles.admin or a.roles.accessAdmin then item('sales','Продажи') end
- item('journals','Журналы')
- if a.permissions.leader_actions then item('leader','Лидер') end
- if V.visible(w,'people') then
-  if w:tab('Пользователи','people',w.page,148) then
-   w.page='people'
-   if w.app.access and not w.app.access.busy then w.app:push('access',{op='browse',tab='list',gen=a.generation}) end
+  showGroup()
+  if w:tab(name,id,w.page,148) then
+   w.page=id;w.link=nil
+   if id=='sales' and w.source=='db' then w:salesSearch(0) end
+   if id=='people' and w.app.access and not w.app.access.busy then w.app:push('access',{op='browse',tab='list',gen=a.generation}) end
   end
  end
- if a.permissions.access_audit then item('admin','Аудит БД') end
- imgui.Spacing();imgui.Separator();imgui.Spacing()
+ if (V.show(w,'org') or V.show(w,'family')) and button('Игрок   Alt+J',148) then w.app:push('playerWindow',false) end
+ section('Мой день')
+ if w.app.terms then item('office','Новости   '..w.app.terms.remaining) end
+ item('today','Моя активность')
+ section('Игроки и состав')
+ if w.app.desk then
+  item('profile','История игрока');item('offline','Офлайн');item('team','Активность замов')
+ end
+ section('Сделки и отчёты')
+ item('sales','Продажи')
+ if w.app.desk then item('receipt','Карточка сделки');item('report','Итоговый отчёт') end
+ item('journals','Журналы')
+ section('Работа с игроками')
+ item('reference','Слоты и зарплаты')
+ if w.app.terms then item('prices','Цены рангов') end
+ if w.app.desk then item('binder','Биндер ЗП');item('places','Интерьеры');item('chat','Чат') end
+ item('piar','Автопиар')
+ section('Управление')
+ item('leader','Лидер');item('people','Пользователи');item('admin','Аудит БД')
+ section('Система')
+ if w.app.desk and w.app.desk.addons then item('addons','Дополнения') end
  item('settings','Настройки');item('updates','Обновления');item('policy','Политика')
  imgui.Spacing()
  w.theme:text(U.utf(a.connected and 'В сети' or 'Нет связи'),a.connected and 'positive' or 'warning')
@@ -571,6 +593,7 @@ function Window:content()
  local office=require 'JeffZamka.ui.Office'
  office.help(self,self.page)
  if self.page=='office' or self.page=='prices' then return office.draw(self) end
+ if self.page=='places' then return require('JeffZamka.services.Places').gallery(self) end
  if self.page=='addons' then return require('JeffZamka.services.Addons').draw(self) end
  if self.app.desk and (self.page=='team' or self.page=='receipt') then require('JeffZamka.ui.Work').draw(self)
  elseif self.app.desk and ({profile=true,offline=true,chat=true,binder=true,report=true})[self.page] then require('JeffZamka.ui.Desk').draw(self,self.page)
@@ -599,6 +622,12 @@ function Window:layout()
   if self.showPolicy then self:policyPage() end
   return
  end
+ if self.app.terms and self.app.terms.locked then
+  return area(self,'##mustread',0,0,require('JeffZamka.ui.Office').required)
+ end
+ if self.app.sales and self.app.sales.payments and self.app.sales.payments.review then
+  return area(self,'##review',0,0,require('JeffZamka.ui.Desk').confirmDeposit)
+ end
  area(self,'##nav',160,0,navigation)
  imgui.SameLine()
  area(self,'##mainpage'..self.page,0,0,Window.content)
@@ -609,7 +638,12 @@ function Window:draw()
  local pushed=self.theme:push()
  local rounded=imgui.StyleVar and imgui.StyleVar.FrameRounding and imgui.PushStyleVarFloat and imgui.PopStyleVar
  if rounded then imgui.PushStyleVarFloat(imgui.StyleVar.FrameRounding,5) end
- local visible=imgui.Begin('JEFFERSON     /     v'..(self.app.version or '15.3.4')..'###jeff15',self.open)
+ local title='JEFFERSON     /     v'..(self.app.version or '15.6.2')..'###jeff15'
+ local visible
+ if self.app.terms and self.app.terms.locked then
+  if imgui.SetNextWindowCollapsed then imgui.SetNextWindowCollapsed(false,imgui.Cond.Always) end
+  visible=imgui.Begin(title,nil,imgui.WindowFlags.NoCollapse or 0)
+ else visible=imgui.Begin(title,self.open) end
  local ok,err=true,nil
  if visible then ok,err=pcall(self.layout,self) end
  imgui.End()
@@ -675,10 +709,13 @@ function Window:register()
   imgui.SetNextWindowSize(imgui.ImVec2(350,100),imgui.Cond.Always)
   local visible=imgui.Begin('##JeffInviteToast',nil,f.NoTitleBar+f.NoResize+f.NoMove+f.NoInputs+f.NoSavedSettings+f.NoFocusOnAppearing)
   if visible then
+   local group=n.picture and imgui.BeginGroup and imgui.EndGroup and require('JeffZamka.services.Places').tile(imgui,n.picture,76)
+   if group then imgui.SameLine();imgui.BeginGroup() end
    self.theme:text(U.utf('+ ФАМ ИНВАЙТ'),'positive')
    imgui.Separator()
    label(n.nick..(n.level and ('  |  Уровень '..n.level) or ''))
    label(n.state)
+   if group then imgui.EndGroup() end
   end
   imgui.End()
  end)

@@ -108,9 +108,12 @@ local function reportBody(w,s,profile,kk)
     tone(w,'Осталось   '..amount(row.share+row.extra-row.paid),row.share+row.extra==row.paid and 'positive' or 'warning')
     evidence(w,row.shot,key,'Снимок продажи')
     for n,pay in ipairs(row.deposits or {}) do
-     text(pay.stamp..'   '..pay.payer..'   +'..amount(pay.amount)..(pay.via=='chat' and '   /   Чат' or '   /   Вручную'))
+     local role=pay.payer==row.player and 'Покупатель ' or pay.payer==row.deputy and 'Зам. ' or 'Взнос '
+     text(pay.stamp..'   '..role..pay.payer..'   +'..amount(pay.amount)..(pay.via=='chat' and '   /   Чат' or '   /   Вручную'))
      evidence(w,pay.url,key..n,'Взнос '..n)
+     for _,e in ipairs(row.extra_shots or {}) do if e.proof==pay.id then evidence(w,e.url,e.id,'Доп. снимок') end end
     end
+    for _,e in ipairs(row.extra_shots or {}) do if e.proof==row.id then evidence(w,e.url,e.id,'Доп. снимок') end end
    end
    I.Separator()
   end
@@ -119,7 +122,80 @@ end
 local function setPeriod(s,n)
  local from,to=R.range(n);s.from=buf(12,from);s.to=buf(12,to)
 end
+function UI.confirmDeposit(w)
+ local r=w.app.sales.payments.review
+ local q=r.watch
+ local limit=math.min(r.actual,q.n)
+ w:heading('Зачёт взноса   /   '..q.nick..'   /   #'..q.s.body.id:sub(1,8))
+ text('По договорённости   '..R.amount(q.n)..'    |    В чате семьи   '..R.amount(r.actual))
+ tone(w,'Сумма отличается. Сколько зачесть по этой сделке?','warning')
+ r.input=r.input or buf(24,tostring(limit))
+ text('Зачесть');I.SameLine();field('credit',r.input,196)
+ local n=require('JeffZamka.services.TradeParser').money(require('encoding').UTF8:decode(read(r.input),'CP1251'),false)
+ if n and n>0 and n<=limit then
+  text('Остаток покупателя   '..R.amount(q.n-n)..'    |    Вне сделки   '..R.amount(r.actual-n))
+  if btn('Подтвердить '..R.amount(n),248) then w.app.desk:push('review',{review=r,n=n}) end
+  I.SameLine()
+ else tone(w,'Введите целую сумму от 1 до '..R.amount(limit)..'.','warning') end
+ if btn('Не учитывать взнос',218) then w.app.desk:push('review',{review=r}) end
+ tone(w,'Деньги не переводятся. Изменится только учёт платежей. Если пропустить, резерв сохранится.')
+end
+local labels={new='Новая',written='Загружено',exists='Уже в таблице',changed='Изменена после выгрузки',
+ stale='Есть новые данные. Сформируйте отчёт заново',legacy='Похожа на старую',inactive='Зам неактивен',unmapped='Нет зама',missing_sheet='Нет листа',ambiguous='Проверьте лист',conflict='Проверьте ID'}
+local function publishing(w,p,d)
+ local csv=w.app.csv
+ local q=p.q
+ w:heading('Загрузка в Google Таблицы   /   '..q.from..' - '..q.to)
+ text('Зам   '..(q.deputy~='' and q.deputy or 'все')..'    /    Игрок   '..(q.player~='' and q.player or 'все')..'    /    '..(q.kind and q.kind~='' and R.kind(q.kind) or 'Все типы'))
+ if p.status then tone(w,p.status,p.mode=='error' and 'warning' or 'accent') end
+ if p.mode=='write' then
+  if not p.stop and btn('Остановить после текущей части',300) then
+   if p.busy then p.stop=true else p.mode='ready';p.status='Остановлено. Добавлено '..p.added end
+  end
+  return
+ end
+ if btn('К отчёту',128) then csv.publish=nil;return end
+ if p.mode=='preview' then return end
+ I.SameLine();if btn('Повторить сверку',167) then d:push('preview',copy(q));return end
+ if p.mode=='error' then return end
+ local count,already,special,stale=0,0,0,0
+ for _,v in ipairs(p.rows) do
+  if v.state=='stale' then stale=stale+1 end
+  if v.keep then count=count+1;if v.due~=0 or v.state=='legacy' then special=special+1 end end
+  if v.state=='written' or v.state=='exists' or v.state=='changed' then already=already+1 end
+ end
+ I.SameLine();text('Всего '..#p.rows..'    Уже в таблице '..already..'    Выбрано '..count)
+ if stale>0 then tone(w,'Устарело строк '..stale..'. Нажмите «К отчёту», затем «Сформировать».','warning') end
+ if #p.rows==0 then return end
+ if p.confirm then
+  tone(w,'Добавить в конец листов замов '..count..' записей? Из них с расхождением или совпадением '..special..'.','warning')
+  if btn('Да, добавить '..count,188) then d:push('commit',p) end
+  I.SameLine();if btn('Назад к выбору',170) then p.confirm=nil end
+ else
+  if btn('Новые без долга',161) then for _,v in ipairs(p.rows) do v.keep=v.state=='new' and v.due==0 end end
+  I.SameLine();if btn('Снять все',129) then for _,v in ipairs(p.rows) do v.keep=false end end
+  if count>0 then I.SameLine();if btn('Загрузить выбранные ('..count..')',261) then p.confirm=true end end
+ end
+ local pages=math.ceil(#p.rows/12)
+ if pages>1 then
+  if btn('<##sprev',56) then p.page=math.max(1,p.page-1) end
+  I.SameLine();text(p.page..' / '..pages);I.SameLine()
+  if btn('>##snext',56) then p.page=math.min(pages,p.page+1) end
+ end
+ for n=(p.page-1)*12+1,math.min(#p.rows,p.page*12) do
+  local v=p.rows[n]
+  I.Separator()
+  if not p.confirm and (v.state=='new' or v.state=='legacy') then
+   if btn((v.keep and '[x]' or '[ ]')..'##row'..v.id,43) then v.keep=not v.keep end
+  else text(v.keep and '[x]' or ' - ') end
+  I.SameLine(52);text(v.date..'   '..v.deputy..'  >  '..v.player)
+  I.SameLine(435);text(R.kind(v.kind)..'   '..v.rank..'   /   '..v.amount)
+  tone(w,'#'..v.id:sub(1,8)..'   '..(labels[v.state] or 'Проверить')..(tonumber(v.row) and '   /   строка '..v.row or '')..
+    (v.due~=0 and '    /    Остаток '..R.amount(v.due) or ''),v.keep and 'positive' or 'muted')
+ end
+end
 function UI.report(w,s,d)
+ if w.app.csv and w.app.csv.publish then return publishing(w,w.app.csv.publish,d) end
  local a=w.app.auth.roles
  local r=d.reports
  local org=a.org or a.leader or a.admin or a.accessAdmin
@@ -161,6 +237,13 @@ function UI.report(w,s,d)
  if s.tab=='org' and w.app.csv then
   if btn('Отчет для таблицы  /  CSV',235) then local q=query(false);q.section='sheet';d:push('csv',q) end
   I.SameLine();if btn('Подробный CSV',160) then local q=query(false);q.section='sheet_plus';d:push('csv',q) end
+  if w.settings.tableEnabled~=false and (a.org or a.leader or a.accessAdmin) then
+   local current,hint=r:tableQuery(query(false))
+   if current then
+    I.SameLine()
+    if btn('Загрузить в таблицу',195) then d:push('preview',current) end
+   elseif not r.busy and not r.export then tone(w,hint,'warning') end
+  end
   if w.app.csv.status then tone(w,w.app.csv.status,'accent') end
  end
  reportBody(w,s,false,s.kk[0])
@@ -197,8 +280,32 @@ end
 function UI.offline(w,s,d)
  w:heading('Офлайн    /    Состав организации')
  local o=d.offline
+ if o.batch then
+  local q=o.batch
+  w:heading('Увольнение за неактивность   /   F12 — отмена')
+  tone(w,'Неактивны от '..q.days..' дн.     '..(q.noRent and 'Без аренды' or 'Все сроки')..'     Поиск   '..(q.filter=='' and 'все' or q.filter),'accent')
+  if o.note then tone(w,o.note,'warning') end
+  if btn('Отменить   F12',176) then o:cancel();return end
+  if not q.running then
+   q.input=q.input or buf(150,U.utf('Неактив'))
+   I.SameLine();text('Причина');I.SameLine();field('kickReason',q.input,240)
+   local reason=require('encoding').UTF8:decode(read(q.input),'CP1251')
+   tone(w,'Проверьте все страницы. Нажмите на ник в списке, чтобы исключить его.','warning')
+   if #q.items>0 and btn('Подтверждаю увольнение ('..#q.items..')',285) then d:push('dismiss',reason) end
+  else
+   I.SameLine();text('Отправлено '..q.sent..' из '..#q.items..'     Пропущено '..q.skipped)
+   text('Причина   '..q.reason..'    /    Пауза 4 с. Закрытие меню остановит очередь.')
+  end
+  for i,r in ipairs(q.items) do
+   if not q.running then
+    if btn('Исключить  '..r.nick..'##kick'..i,239) then table.remove(q.items,i);break end
+   else text((i<q.index and 'Пройдено   ' or '')..r.nick) end
+   I.SameLine(260);text('Ранг '..tostring(r.rank or '-')..'    /    '..r.last)
+  end
+  return
+ end
  if btn('Прочитать /lmenu',184) then d:push('offline') end
- I.SameLine();tone(w,o.note or 'Только чтение. Выбор игрока откроет историю.')
+ I.SameLine();tone(w,o.note or 'Выбор игрока откроет историю.')
  local p=w.app.terms and w.app.terms.policy
  local threshold=tonumber(p and p.inactive_days) or 60
  if btn((o.inactive and '[x] ' or '[ ] ')..'Неактивные от '..threshold..' дн.##inactive',234) then
@@ -206,7 +313,7 @@ function UI.offline(w,s,d)
  end
  I.SameLine()
  if btn((o.noRent and '[x] ' or '[ ] ')..'Без аренды##norent',166) then o.noRent=not o.noRent;o.index=1 end
- I.SameLine();tone(w,'Без аренды = в ранге нет срока в днях.')
+ I.SameLine();tone(w,'Без срока в днях или часах.')
  if not o.all then return end
  s.filter=s.filter or buf(25)
  text('Поиск');I.SameLine();field('filter',s.filter,172)
@@ -214,9 +321,15 @@ function UI.offline(w,s,d)
  if filter~=s.last then s.last=filter;o.index=1 end
  if o.threshold~=threshold then o.index=1;o.threshold=threshold end
  local rows=o:filtered(filter,threshold)
+ if w.app.auth.roles.leader and w.app.auth.roles.org then
+  if o.inactive and #rows>0 then
+   if btn('Кик неактивных ('..#rows..')',207) then o:preview(filter) end
+   I.SameLine();tone(w,'Сначала откроется список на проверку. F12 — отмена.')
+  else tone(w,'Для увольнения по списку включите фильтр «Неактивные».') end
+ end
  local pages=math.max(1,math.ceil(#rows/14))
  o.index=math.min(o.index,pages)
- I.SameLine();if btn('<',54) then o.index=math.max(1,o.index-1) end
+ if btn('<',54) then o.index=math.max(1,o.index-1) end
  I.SameLine();text(o.index..' / '..pages);I.SameLine();if btn('>',54) then o.index=math.min(pages,o.index+1) end
  I.SameLine();tone(w,'Найдено   '..#rows)
  I.Separator();tone(w,'Ник игрока                           Последний вход            Ранг и срок                                                За неделю')
@@ -266,7 +379,7 @@ function UI.binder(w,s,d)
  if not v.ref.salary or not v.ref.salary.rows or not next(v.ref.salary.rows) then
   tone(w,'В БД нет зарплат. Записать их может лидер или администратор БД.','warning')
  end
- tone(w,'Обычный чат игры. Строки идут раз в 2 секунды. Отдельный ранг   /zp7')
+ tone(w,'Интервал 4 с. При флуде один повтор через 7 с. F12 — стоп. Отдельный ранг   /zp7')
  local f=b.form
  if v.editable and not f and btn('Изменить общий текст',226) then
   b.form={rows={},rev=v.rev}

@@ -67,7 +67,7 @@ local function facts(s)
   if days then if f.days then f.invalid=true end;f.days=tonumber(days) end
   if sum then if f.sum then f.invalid=true end;f.sum=T.amount(sum) end
   if rate then if f.rate then f.invalid=true end;f.rate=T.amount(rate) end
-  if line:match('^остаток дней%s*:') then f.renewal=true end
+  if line:match('^остаток дней%s*:') or line:match('^остаток часов%s*:') or line:match('^остаток времени%s*:') then f.renewal=true end
  end
  return f
 end

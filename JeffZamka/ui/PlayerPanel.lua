@@ -48,10 +48,10 @@ local function identity(id)
  local nick=sampGetPlayerNickname(id)
  if nick and nick~='' then return nick end
 end
-function Panel.new(app)
- local p=setmetatable({app=app,probe=Probe.new(app),open=imgui.new.bool(false),
+function Panel.new(app,settings)
+ local p=setmetatable({app=app,prefs=settings,probe=Probe.new(app),open=imgui.new.bool(false),
   id=buffer(7),rank=buffer(4),days=buffer(6),price=buffer(24),part=buffer(24),split=buffer(24),
-  frank=buffer(4),familyPrice=buffer(24),vault=imgui.new.bool(false),pays=imgui.new.bool(false)},Panel)
+  frank=buffer(4),familyPrice=buffer(24),vault=imgui.new.bool(false),explain=imgui.new.bool(true),pays=imgui.new.bool(false)},Panel)
  p:reset()
  return p
 end
@@ -59,7 +59,7 @@ function Panel:fields()
  self.prev=buffer(4);self.cause=nil;self.why=buffer(242);self.restore=imgui.new.bool(false);self.upgrade=imgui.new.bool(false);self.mode=nil;self.scope='sale'
  set(self.rank,'2');set(self.days,'30');set(self.price)
  set(self.familyPrice);set(self.frank);set(self.part);set(self.split)
- self.vault[0]=false;self.pays[0]=false
+ self.vault[0]=false;self.pays[0]=false;self.explain[0]=(self.prefs or (self.app.window and self.app.window.settings) or {}).explainSale~=false
  self.status=nil;self.confirm=nil;self.more=false
 end
 function Panel:reset()
@@ -156,7 +156,7 @@ end
 function Panel:tint(s,k) self.app.window.theme:text(U.utf(s),k) end
 function Panel:request(key,arg,plan,confirm,pay,quote)
  local r={id=self.bound,nick=self.nick,gen=self.app.auth.generation,key=key,arg=arg or '',plan=plan,
-  sale=pay and self.sale.body.id or nil,confirm=confirm}
+  sale=pay and self.sale.body.id or nil,confirm=confirm,explain=self.explain[0]}
  if key=='jrestore' or (self.restore[0] and (key=='rrank' or key=='sr' or key=='jrent' or key=='freeinv')) then
   local reason=self.cause and (self.cause=='Другое' and value(self.why) or U.utf(self.cause))
   if not reason or not reason:find('%S') or reason:find('[%c<>]') or #reason:gsub('[\128-\191]','')>120 then
@@ -209,7 +209,7 @@ function Panel:run(r)
   return app.logger.details:test(tostring(r.id))
  end
  if not r.sale and tonumber(tostring(r.arg):match('^%d+'))~=r.id then return say('ID команды не совпал с карточкой.') end
- return app.sales:start(r.key,r.arg,r.plan,r.restore)
+ return app.sales:start(r.key,r.arg,r.plan,r.restore,r.explain)
 end
 function Panel:estimate(mode)
  local t=self.app.terms
@@ -306,7 +306,9 @@ function Panel:actions()
   self:tint(t:line(number(self.rank) or 0),'accent')
   self:tint('Пустая цена = по прайсу. Своя сумма за весь срок, например 350 или 350000000.','muted')
  end
+ imgui.Checkbox(U.utf('Объяснить оплату в /n после подтверждения предложения'),self.explain)
  imgui.Checkbox(U.utf('Покупатель сам внесёт доплату на склад'),self.pays)
+ self:tint(self.pays[0] and 'Пример: из 100кк укажите 80кк. Остальные 20кк покупатель передаст вам.' or 'Сверх лимита /offer покупатель передаёт деньги вам через банк или трейд.','muted')
  if self.pays[0] then
   field('Его часть',self.part,124);imgui.SameLine();self:tint('Пусто = вся доплата','muted')
   self:tint('Укажите полную сумму или 200кк. Лимит проверит игра.','muted')
@@ -350,6 +352,11 @@ function Panel:actions()
  if btn('Продлить за плату',211) then self:trade('jrenew') end
  imgui.SameLine();if btn('Продлить по скидке',211) then self:request('jdiscount',id,nil,'Льготное продление для '..self.nick..' ['..id..']?') end
  imgui.SameLine();if btn('Напомнить про /offer',211) then self:request('joffer',id) end
+ local pending=self.app.sales.job
+ if pending and pending.id==self.bound and pending.nick==self.nick and pending.submittedOffer and pending.system then
+  for _,line in ipairs(self.app.sales.explanation(pending)) do self:tint(line,'accent') end
+  if btn('Объяснить оплату в /n',230) then self:request('jexplain',id) end
+ end
  end
  end
  if scope=="all" or scope=="other" then
@@ -427,8 +434,12 @@ function Panel:payments()
    imgui.SameLine()
    if btn('Игрок уже внёс',233) then
     if v=='' and buyer>0 then x=buyer end
-    if not x or x>extra then self.status='Проверьте сумму.'
-    else self:request('jproof',x..' '..b.player,nil,'Зачесть вручную '..money(x)..' от игрока?',true) end
+    if not x or x<=0 then self.status='Проверьте сумму.'
+    else
+     local credit=math.min(x,buyer>0 and buyer or extra)
+     local excess=x>credit and ('    /    Вне сделки '..money(x-credit)) or ''
+     self:request('jproof',x..' '..b.player,nil,'Зачесть вручную '..money(credit)..' от игрока?'..excess,true)
+    end
    end
    if buyer>0 and btn('Отменить ожидание и снять резерв') then self:request('jbuyer','0',nil,nil,true) end
    if extra>buyer then
@@ -444,6 +455,7 @@ function Panel:payments()
  else self:tint('Все взносы учтены','positive') end
  imgui.Separator()
  for i,p in ipairs(s.payments) do
+  if p.actual and p.actual~=p.body.amount then self:tint((p.body.via=='manual' and 'Указано вручную ' or 'Факт по чату ')..money(p.actual)..'    /    Вне сделки '..money(p.actual-p.body.amount),'warning') end
   label(i..'    '..p.body.payer..'    +'..money(p.body.amount)..'    '..(p.url and 'ссылка в БД' or p.file and 'снимок на ПК' or 'нет ссылки'))
  end
 end
@@ -473,7 +485,7 @@ function Panel:header(v)
   if r then
    self:tint('['..(r.rankNumber or '-')..'] '..r.rankName,'accent')
    imgui.SameLine(267)
-   self:tint(r.days and ('Осталось '..r.days..' дн.') or 'Срок не указан',r.days and r.days<=3 and 'warning' or 'text')
+   self:tint(require('JeffZamka.services.OrgParser').remaining(r),((r.days or r.hours) and (r.days or 0)<=3) and 'warning' or 'text')
    imgui.SameLine(455);self:tint('Тег   '..(r.tag or 'нет'),r.tag and 'positive' or 'muted')
    self:tint('Выговоры   '..(r.warningsText~='' and r.warningsText or '-')..'       Задания   '..(r.tasks or '-')..'       Страница   '..r.page,'muted')
   else

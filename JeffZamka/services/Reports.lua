@@ -20,6 +20,22 @@ end
 local function clone(o)
  local b={};for k,v in pairs(o) do b[k]=v end;return b
 end
+-- Export the same snapshot and filters the deputy actually reviewed.
+function R:tableQuery(q)
+ local pg,shown=self.page,self.query
+ if self.busy or self.export then return nil,'Дождитесь окончания загрузки отчёта.' end
+ if not pg or not shown or shown.scope~='org' or type(pg.asof)~='string' or pg.asof=='' then
+  return nil,'Для сверки с Google сначала сформируйте отчёт.'
+ end
+ for _,key in ipairs({'scope','from','to','player','deputy','kind','sort'}) do
+  if (q[key] or '')~=(shown[key] or '') then
+   return nil,'Фильтры изменились. Для сверки нажмите «Сформировать».'
+  end
+ end
+ local b=clone(shown)
+ b.cutoff=pg.asof;b.offset=0
+ return b
+end
 function R:request(q)
  if not self.app.auth.connected or self.busy then return end
  local a=self.app.auth
@@ -36,6 +52,7 @@ function R:request(q)
  self:load(q)
 end
 function R:cancel(err)
+ if self.busy and not self.busy.export then self.page=nil;self.query=nil end
  if self.export then X.abort(self.export) end
  self.export=nil;self.writing=nil;self.more=nil;self.busy=nil;self.note=err
 end
@@ -46,8 +63,10 @@ function R:load(q)
  self.app.http:request(a.token,q,function(code,d)
   if self.busy~=q or self.gen~=gen or a.generation~=gen then return end
   self.busy=nil
+  if type(d)~='table' then d={error='invalid_response'} end
   if code==401 and d.error=='token' then a:observe(code,d) end
   if code~=200 or not d.success or type(d.items)~='table' or not a.connected then
+   if not q.export then self.page=nil;self.query=nil end
    return self:cancel(d.error=='period' and 'Проверьте период до 366 дней и ники.' or 'HTTP '..code..' / '..U.present(d.error))
   end
   if not q.export then self.page=d;self.query=q;self.note=nil;self.open=nil;return end

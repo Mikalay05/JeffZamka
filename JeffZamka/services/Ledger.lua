@@ -106,7 +106,7 @@ function L:record(j)
   self:noticeFor(s)
   say('Склад: ваш взнос '..share..' | Доплата '..extra..' | /jp - расчёт')
  end
- if j.system or j.kind=='visa' then self:capture(s,s) end
+ if j.system or j.kind=='visa' or j.kind=='free' or j.kind=='reissue' then self:capture(s,s) end
  return s
 end
 function L:addPayment(s,n,payer,via,extraApplied)
@@ -132,7 +132,7 @@ end
 function L:capture(s,p)
  if p.url or p.capturing or self.uploading==p then return say('Снимок уже передан или занят.') end
  p.manualURL=nil;p.capturing=true
- self.shots[#self.shots+1]={owner=s.owner,target=p,time=os.time()+1}
+ self.shots[#self.shots+1]={owner=s.owner,gen=self.app.auth.generation,target=p,sale=s,requested=os.time(),time=os.time()+1}
 end
 function L:photoPath(id)
  return self.app.storage.root..'screens\\'..id..'.png'
@@ -150,7 +150,11 @@ function L:makeShot(t)
  local folder=self.app.storage.root..'screens'
  if not doesDirectoryExist(folder) then createDirectory(folder) end
  if not doesDirectoryExist(folder) then error('screens folder') end
- t.file=U.uuid()
+ local b=t.sale.body
+ local who=t.target.body.payer
+ local event=who and ('deposit_'..who..'_'..string.format('%.0f',t.target.body.amount)) or ('invite_'..b.kind)
+ local stamp=os.date('!%Y%m%d-%H%M%S',(U.serverTime and U.serverTime() or os.time())+10800)
+ t.file=(stamp..'_'..b.player..'_r'..(b.rank_no or 0)..'_'..event..'_'..b.id:sub(1,8)..'_'..U.uuid():sub(1,8)):gsub('[^%w_%-]','_')
  self.lib.requestEx(folder..'\\',t.file)
  t.expires=os.time()+10
 end
@@ -159,13 +163,22 @@ function L:tickShot(now)
  if not t or now<t.time then return end
  local p=t.target
  local a=self.app.auth
- if t.owner~=a.id or not a.ok or not a.roles.org or sampGetGamestate()~=3 or not sampIsLocalPlayerSpawned() then
+ if t.owner~=a.id or t.gen~=a.generation or not a.ok or not a.roles.org or sampGetGamestate()~=3 or not sampIsLocalPlayerSpawned() then
   p.shotError='session'
  elseif not t.file then
-  if self.app.window.open[0] or (self.app.window.panel and self.app.window.panel.open[0]) or sampIsDialogActive() or sampIsChatInputActive() or (type(isPauseMenuActive)=='function' and isPauseMenuActive()) then
-   t.busyUntil=t.busyUntil or now+5
-   if now<t.busyUntil then t.time=now+1;return end
-   p.shotError='screen_busy'
+  local app=self.app;local w=app.window
+  local cursor=false
+  if type(sampIsCursorActive)=='function' then local ok,on=pcall(sampIsCursorActive);cursor=ok and on end
+  if w.open[0] or (w.panel and w.panel.open[0]) or (app.desk and app.desk.side and app.desk.side[0])
+   or cursor or (app.sales and app.sales.job) or (app.dialogs and app.dialogs.job)
+   or sampIsDialogActive() or sampIsChatInputActive() or (isPauseMenuActive and isPauseMenuActive()) then
+   if not t.waiting then say('Снимок в очереди. Закройте меню и чат, затем скрипт вызовет /time.');t.waiting=true end
+   t.marked=nil;t.time=now+1;return
+  elseif not t.marked then
+   if app.timeSent and now-app.timeSent<3 then return end
+   app.timeSent=now;app.timePending=nil
+   if sampSendChat('/time')==false then t.time=now+4;return end
+   t.marked=now;t.time=now+2;return
   else
    local ok=pcall(self.makeShot,self,t)
    if ok then t.time=now+1;return end
@@ -253,7 +266,7 @@ function L:update()
  if k=='image' then
   b={action='photo',id=p.body.id,sale_id=s.body.id}
   if p.manualURL then b.url=p.manualURL
-  elseif p.file:match('^[a-f0-9%-]+$') then b._file=self:photoPath(p.file)
+  elseif #p.file<=155 and p.file:match('^[%w_%-]+$') then b._file=self:photoPath(p.file)
   else p.uploadError='bad_file';return end
   self.uploading=p
  end

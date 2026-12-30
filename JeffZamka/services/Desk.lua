@@ -43,6 +43,8 @@ function D:observe(msg)
  if not a.ok or not a.connected or type(msg)~='string' then return end
  if not self.app.window.settings.chatOff then self.chat:add(msg) end
  local line=U.clean(msg)
+ if self.offline.batch and self.offline.batch.running and line:match('^%[Ошибка%]') then self.offline:cancel('Ошибка сервера') end
+ if self.binder.job then self.binder:observe(line) end
  if a.roles.family then
   local left=line:match('^%[Семья %(Новости%)%]%s+([%w_]+)%[%d+%]:%s*самостоятельно покинул семью!%s*$')
   if left then return self:field({kind='family_exit',player=left}) end
@@ -140,6 +142,10 @@ function D:dispatch(i)
  if not a.ok or not a.connected or i.gen~=a.generation then return end
  local op,x=i.op,i.value
  if op=='terms' then app.terms.queued=nil;app.terms:send(x)
+ elseif op=='review' then app.sales.payments:resolve(x)
+ elseif op=='place' then require('JeffZamka.services.Places').mark(app,x)
+ elseif op=='preview' then app.csv:preview(x)
+ elseif op=='commit' then app.csv:commit(x)
  elseif op=='csv' then app.csv:start(x)
  elseif op=='pickPNG' then require('JeffZamka.services.ProofPicker').pick(app,x)
  elseif op=='pastePNG' then require('JeffZamka.services.ProofPicker').paste(app,x)
@@ -201,6 +207,7 @@ function D:dispatch(i)
  elseif op=='stop' then self.binder:stop('Бинд остановлен.')
  elseif op=='link' then link(x)
  elseif op=='offline' then self.offline:start()
+ elseif op=='dismiss' then self.offline:begin(x)
  elseif op=='alerts' then
   local cfg=app.window.settings;cfg.alertStyle=x
   if not app.storage:saveJson(app.storage.settings,cfg) then N.say('Настройка не сохранена.',true) end
@@ -317,11 +324,12 @@ function D:captureKey()
  if not found then self.captureReady=true;return end
  if not self.captureReady then return end
  local name=self.capture
+ if found==123 then self.keyNote='F12 останавливает увольнение и биндер.';return end
  if found==27 then self.capture=nil;self.keyNote='Отменено.';return end
  local k={vk=found,alt=isKeyDown(0x12) or nil,ctrl=isKeyDown(0x11) or nil,shift=isKeyDown(0x10) or nil}
  local alone=found>=112 and found<=123 or found==45 or found>=33 and found<=36
  self.captureReady=false
- if not (k.alt or k.ctrl or alone) then self.keyNote='Добавьте Alt или Ctrl (или выберите F1-F12).';return end
+ if not (k.alt or k.ctrl or alone) then self.keyNote='Добавьте Alt или Ctrl (или выберите F1-F11).';return end
  if k.alt and (found==0x4A or found==0x4D or found==0x50 or found==115) then self.keyNote='Это сочетание уже занято.';return end
  for key in pairs(defaults) do
   local o=self:bind(key)
@@ -344,6 +352,7 @@ end
 -- Вызывается каждый кадр из JeffZamka.lua
 function D:keys()
  if type(isKeyDown)~='function' then return end
+ if isKeyDown(0x7B) then self.cancelF12=true end
  if self.capture then return self:captureKey() end
  local w=self.app.window
  local busy=sampIsDialogActive() or sampIsChatInputActive() or (isPauseMenuActive and isPauseMenuActive())
@@ -382,6 +391,14 @@ function D:keys()
 end
 function D:tick()
  local w=self.app.window
+ local f12=self.cancelF12 or (type(isKeyDown)=='function' and isKeyDown(0x7B))
+ self.cancelF12=nil
+ if f12 then
+  if self.offline.batch then self.offline:cancel('Остановлено по F12') end
+  if self.binder.pending or self.binder.job then self.binder:stop('Биндер остановлен по F12.') end
+  if self.app.sales then self.app.sales.explain=nil;if self.app.sales.job then self.app.sales.job.explain=nil end end
+ end
+ if self.offline.batch then self.offline:tickBatch() end
  if type(isKeyDown)=='function' then
   local pressed=isKeyDown(0x12) and isKeyDown(0x4D)
   if pressed and self.held==false and not sampIsDialogActive() and not sampIsChatInputActive() and not (isPauseMenuActive and isPauseMenuActive()) then

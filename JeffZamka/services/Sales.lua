@@ -32,6 +32,7 @@ function S:stop(msg)
   self.ledger:noticeFor(j.payment,j.submitted and 'Проверьте зачисление перед повтором' or 'Операция остановлена')
  end
  self.job=nil
+ if not (j and j.payment and not msg) then self.explain=nil end
  if msg then say(msg) end
 end
 function S:valid(j)
@@ -79,7 +80,7 @@ function S:response(id,button,index)
   return self:reject(j,'Подтверждение заблокировано. Сменился игрок, сессия или предложение.')
  end
  j.submittedOffer=true
- if j.kind=='discount' or j.kind=='rent' then j.offerAt=os.time()+1 end
+ if j.explain then self:describe(j) end
 end
 function S:command(j,phase,cmd)
  self.job=j;j.phase=phase;j.command=cmd;j.deadline=os.time()+60
@@ -91,7 +92,7 @@ function S:answer(j,id,index,input,phase)
  return false
 end
 function S:register()
- for _,name in ipairs({'sr','sellrank','srank','sell','jrent','jrenew','jdiscount','freeinv','rrank','svc','collect_vize','uninvsr','uninvrent','jpay','jextra','jbuyer','jdue','junlock','famdep','jproof','jlink','jshot','ss','jupload','jretry','jpick','jcancel','jsales','avtopayfam','togglefreerank','joffer','jeff_config','jeff.rl'}) do
+ for _,name in ipairs({'sr','sellrank','srank','sell','jrent','jrenew','jdiscount','freeinv','rrank','svc','collect_vize','uninvsr','uninvrent','jpay','jextra','jbuyer','jdue','junlock','famdep','jproof','jlink','jshot','ss','jupload','jretry','jpick','jcancel','jsales','avtopayfam','togglefreerank','joffer','jexplain','jeff_config','jeff.rl'}) do
   local key=name
   sampRegisterChatCommand(key,function(arg)
    local ok,err=pcall(self.start,self,key,U.trim(arg))
@@ -109,14 +110,34 @@ function S:access()
  if not name or name:lower()~=(a.gameNick or ''):lower() then return say('Проверьте привязку игрового ника в /famdb.') end
  return {me=name,myId=id,gen=a.generation,owner=a.id}
 end
-function S:start(key,arg,buyerPlan,restore)
+local function cash(n)
+ if n%1000000==0 then return string.format('%.0fкк',n/1000000) end
+ return string.format('%.0f',n):reverse():gsub('(%d%d%d)','%1 '):reverse():gsub('^ ','')
+end
+function S.explanation(j)
+ local op=j.kind=='rent' and 'Аренда' or j.kind=='discount' and 'Выкуп' or 'Продление'
+ local extra=j.total-j.system
+ local direct=j.buyerPlan=='all' and extra or tonumber(j.buyerPlan) or 0
+ local period=j.kind=='discount' and '' or j.days==30 and ' на месяц' or ' на '..j.days..' дн.'
+ local rows={op..' '..tostring(j.rank or '')..' ранга'..period..' за '..cash(j.total)..'. Примите /offer на '..cash(j.system)..'.'}
+ if extra>direct then rows[#rows+1]='Передайте мне '..cash(extra-direct)..' через банк или трейд.' end
+ if direct>0 then rows[#rows+1]='Внесите '..cash(direct)..' на склад семьи через /fammenu.' end
+ return rows
+end
+function S:describe(j)
+ if not j or not j.submittedOffer or not j.system or not j.total or not self:valid(j) then return say('Нет подтверждённого предложения.') end
+ self.explain={job=j,lines=S.explanation(j),at=os.time()+1,expires=os.time()+30}
+ j.offerAt=nil
+end
+function S:start(key,arg,buyerPlan,restore,explain)
  if key=='sellrank' or key=='srank' or key=='sell' then key='sr' end
  local a=self.app.auth
  if key=='jcancel' then
   if self.app.family then self.app.family:stop() end
   if self.app.window.panel then self.app.window.panel.deferred=nil end
   if self.d.job and self.d.job.renew then self.d:stop() end
-  self.after=nil;self.watching=nil;self.ledger.notice=nil
+  self.after=nil;self.watching=nil;self.ledger.notice=nil;self.explain=nil;self.payments.review=nil
+  if self.app.desk and self.app.desk.offline then self.app.desk.offline:cancel() end
   self:stop()
   return say('Автоматизация остановлена. Уже отправленные игровые команды остаются в силе.')
  end
@@ -133,6 +154,11 @@ function S:start(key,arg,buyerPlan,restore)
   return
  end
  local j=self:access();if not j then return end
+ if key=='jexplain' then
+  if self.explain then return say('Пояснение уже отправляется. Остановить — F12.') end
+  if self.job and (arg=='' or tonumber(arg)==self.job.id) then return self:describe(self.job) end
+  return say('Откройте действующее предложение.')
+ end
  if key=='joffer' and self.job and self.job.phase=='offer' and self:valid(self.job) and tonumber(arg)==self.job.id then
   self.job.offerAt=os.time();return
  end
@@ -227,7 +253,7 @@ function S:start(key,arg,buyerPlan,restore)
   return self:command(j,'root','/lmenu')
  end
  j.percent=terms and terms.policy.pct or 50
- j.buyerPlan=buyerPlan
+ j.buyerPlan=buyerPlan;j.explain=explain==true or (explain==nil and self.cfg.explainSale~=false)
  if key=='jrenew' or key=='jdiscount' then
   j.kind=key=='jdiscount' and 'loyal' or 'renew'
   if j.kind=='renew' then
@@ -277,6 +303,7 @@ function S:card(j,row,id,style,title,body)
   if row.rankNumber==6 and P.lower(row.tag or '')~=P.lower(self:tag()) then return say('У 6-го ранга нет тега вечной скидки. Продление отменено.') end
  end
  j.rank=row.rankNumber
+ j.remainingHours=row.hours
  local i=T.index(style,body,function(s)return s:find('продлить купленный ранг',1,true)end)
  if not i then return say('Продление недоступно.') end
  return self:answer(j,id,i,nil,'days')
@@ -297,7 +324,10 @@ function S:prices(j,id,style,title,body)
   local a,b=T.bounds(body,true)
   if not a or b>3660 then return self:stop('Не найдены границы дней.') end
   P.trace('days','границы %d..%d',a,b)
-  if j.kind=='loyal' then j.days=b end
+  if j.kind=='loyal' then
+   local hourly=j.remainingHours or body:match('остаток[^:\n]*:%s*%d+%s*час') or body:find('остаток часов',1,true)
+   j.days=hourly and math.min(60,b) or b
+  end
   if not valid(j.days,a,b) then return self:stop('Доступно дней: '..a..' - '..b..'. Повторите с нужным сроком.') end
   return self:answer(j,id,0,tostring(j.days),'price')
  elseif j.phase=='price' and title:find('стоимость за день',1,true) then
@@ -313,6 +343,10 @@ function S:prices(j,id,style,title,body)
   local extra=j.total-j.system
   if j.buyerPlan and j.buyerPlan~='all' and (j.buyerPlan<1 or j.buyerPlan>extra or j.buyerPlan>2147483647) then
    return self:stop('Указана слишком большая доплата игрока. Доступно: '..extra..'. Сделка остановлена.')
+  end
+  if extra>0 then
+   local n=j.buyerPlan=='all' and extra or j.buyerPlan or 0
+   say('Доплата: через зама '..cash(extra-n)..', на склад от покупателя '..cash(n)..'.')
   end
   say(j.nick..' | '..j.days..' дн. по '..rate..' | Система '..j.system..' | Доплата '..(j.total-j.system))
   return self:answer(j,id,0,string.format('%.0f',rate),'confirm')
@@ -437,11 +471,17 @@ function S:onDialog(id,style,title,raw)
  self:stop('Неожиданное окно ('..phase..', ID '..id..', стиль '..style..'): '..P.clean(title):sub(1,54))
 end
 function S:accepted(j)
+ local e=self.explain
+ if e and e.job==j and e.lines[1] and e.lines[1]:find('/offer',1,true) then
+  table.remove(e.lines,1)
+  if #e.lines==0 then self.explain=nil end
+ end
  P.trace('success','%s %s(%s) ранг=%s',tostring(j.kind),tostring(j.nick),tostring(j.id),tostring(j.rank))
  if j.kind=='free' or j.kind=='reissue' or j.kind=='discount' or j.kind=='rent' then require('JeffZamka.services.TimeMark').schedule(self.app) end
  self.job=nil
  local s=self.ledger:record(j)
  self.payments:recordSale(j,s)
+ if e and e.job==j then e.sale=s end
  if self.app.window.panel then self.app.window.panel:remember(s) end
  self.after={job=j,sale=s,at=os.time()+3,untilTime=os.time()+14}
 end
@@ -449,9 +489,18 @@ function S:onMessage(text)
  local s=U.clean(text)
  if self.watching then self.payments:buyerEvent(s) end
  local j=self.job
- if not j or j.command or j.reply or not self:valid(j) or os.time()>=j.deadline then return end
+ if not j or j.command or not self:valid(j) or os.time()>=j.deadline then return end
  if s:find('^%[Ошибка%]') then
   P.trace('server','этап=%s %s',j.phase,s:sub(1,96))
+  local low=P.lower(s):gsub('ё','е')
+  if j.phase=='offer' and j.submittedOffer and j.explainAt and os.time()-j.explainAt<=2
+    and low:find('не флуд',1,true) then
+   j.explainAt=nil;self.explain=nil
+   return say('Сервер остановил пояснение из-за флуда. Жду ответ на предложение.')
+  end
+  if low:find('отсутствует жилье',1,true) or low:find('нет жилья',1,true) then
+   return self:stop((j.nick or 'Игрок')..' без жилья. Приём невозможен. Сделка и взнос отменены.')
+  end
   if j.kind=='discount' or j.kind=='rent' then
    local msg=P.lower(s)
    if msg:find('игрок состоит в вашей организации',1,true) then
@@ -466,6 +515,7 @@ function S:onMessage(text)
   end
   return self:stop('Сервер сообщил об ошибке. Процесс остановлен.')
  end
+ if j.reply then return end
  if j.phase=='offer' then
   local n,id=P.lower(s):match('^%[предложение%]%s+вы предложили игроку%s+([%w_]+)%((%d+)%)')
   if n and (n~=j.nick:lower() or tonumber(id)~=j.id or tonumber(id)==j.myId) then
@@ -498,9 +548,13 @@ function S:afterSale()
  local task=self.after
  if not task or os.time()<task.at then return end
  local j=task.job
+ local first=self.ledger.shots and self.ledger.shots[1]
+ if first and first.sale==task.sale and not first.file and j.gen==self.app.auth.generation and os.time()<=task.untilTime then return end
  if (not task.tagged and needsTag(j) and not self:valid(j)) or os.time()>task.untilTime or self.app.auth.generation~=j.gen then
   self.after=nil
-  if task.waitPay then say('Платёж не отправлен. Проверьте сделку и повторите /jpay.') end
+  if task.waitPay or ((self.cfg.autoPayConfirmed or j.deposit) and not task.manualStarted and select(2,self.ledger.balance(task.sale))>0) then
+   say('Автоплатёж не отправлен. Проверьте остаток в /jp перед повтором.',true)
+  end
   if needsTag(j) and not task.tagged then say('Тег не отправлен. Проверьте игрока вручную.') end
   return
  end
@@ -530,6 +584,24 @@ end
 function S:update()
  self.payments:tick()
  self:afterSale()
+ local e=self.explain
+ if e then
+  local now=os.time()
+  if now>=e.expires or not self:valid(e.job) or (self.job and self.job~=e.job and not self.job.payment)
+   or (self.job==e.job and now>=e.job.deadline) then self.explain=nil
+  elseif now>=e.at and not sampIsDialogActive() and not sampIsChatInputActive()
+   and not (isPauseMenuActive and isPauseMenuActive()) and not (self.job and self.job.payment)
+   and not (self.ledger.shots and self.ledger.shots[1]) then
+   if e.sale and e.lines[1]:find('/fammenu',1,true) then
+    local reserved=e.sale.buyer or 0
+    if reserved<=0 or self.payments.review or self.ledger:find()~=e.sale then self.explain=nil;return end
+    e.lines[1]='Внесите '..cash(reserved)..' на склад семьи через /fammenu.'
+   end
+   e.job.explainAt=now
+   sampSendChat('/n '..e.job.nick..' | '..table.remove(e.lines,1))
+   if #e.lines==0 then self.explain=nil else e.at=now+4 end
+  end
+ end
  local j=self.job
  if not j then return end
  if os.time()>=j.deadline or not self:valid(j) then return self:stop('Операция прервана ('..j.phase..'). Проверьте игровой чат.') end

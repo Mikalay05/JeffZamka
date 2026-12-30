@@ -35,15 +35,11 @@ local function lastDays(value)
  if unit:match('^час') or unit=='ч' or unit=='ч.' then return math.floor(tonumber(n)/24) end
  if unit:match('^мин') then return math.floor(tonumber(n)/1440) end
 end
-local function daysLeft(rank)
- local days=P.lower(rank):match('(%d+)%s*д[не]')
- return tonumber(days)
-end
 function O:filtered(filter,threshold)
  local rows={}
  for _,r in ipairs(self.all or {}) do
   if (not self.inactive or (r.absent and r.absent>=threshold))
-   and (not self.noRent or r.days==nil) and r.nick:lower():find(filter,1,true) then rows[#rows+1]=r end
+   and (not self.noRent or (r.days==nil and r.hours==nil)) and r.nick:lower():find(filter,1,true) then rows[#rows+1]=r end
  end
  return rows
 end
@@ -70,7 +66,8 @@ function O.read(style,title,body,id)
    if not who then who,last,rank,avg=line:match('^([%w_]+)%s+(.+)%s+(%[%d+%].-)%s+(%[.+%])$') end
    if not who or #who>24 or not avg:find('%d') or not rank:find('%[%d+%]') then return end
    local n,rest=rank:match('^%[(%d+)%]%s*(.+)')
-   page.rows[#page.rows+1]={nick=who,last=P.clean(last),rank=P.clean(rank),no=tonumber(n),days=daysLeft(rest or ''),absent=lastDays(last),avg=P.clean(avg)}
+   local days,hours=P.duration(rest or '')
+   page.rows[#page.rows+1]={nick=who,last=P.clean(last),rank=P.clean(rank),no=tonumber(n),days=days,hours=hours,absent=lastDays(last),avg=P.clean(avg)}
   else return end
  end
  if page.next and page.next~=#page.rows+(page.back and 1 or 0) then return end
@@ -79,14 +76,16 @@ end
 function O.new(app) return setmetatable({app=app,pages={},index=1},O) end
 function O:start()
  local a=self.app
+ if self.batch then self.note='Завершите список или нажмите F12.';return end
  if a.sales.job or a.sales.after or a.dialogs.job or a.family.task or (a.piar and a.piar.vr)
   or not a.auth.ok or not a.auth.connected or not a.auth.roles.org or sampIsDialogActive() or sampIsChatInputActive()
   or not sampIsLocalPlayerSpawned() then self.note='Закройте диалог или дождитесь завершения команды.';return end
- self.pages={};self.index=1;self.all={};self.note='Читаю /lmenu...'
+ self.pages={};self.index=1;self.all={};self.completed=nil;self.note='Читаю /lmenu...'
  a.dialogs.job={kind='offline',probe=self,phase='launch',deadline=os.time()+10,gen=a.auth.generation,seen={}}
 end
 function O:stopScan(j,reason)
  if self.app.dialogs.job==j then self.app.dialogs.job=nil end
+ if not reason then self.completed=os.time() end
  self.note=reason or ('Прочитано '..#self.all..' человек. Страниц '..#self.pages)
 end
 function O:active(j)
@@ -140,5 +139,78 @@ function O:step(j)
   P.trace('offline','dialog=%d индекс=%d ожидание=%s',r.id,r.row,r.phase)
   if sampSendDialogResponse(r.id,1,r.row,'')==false then self:stopScan(j,'Не удалось отправить ответ.') end
  end
+end
+local function leader(app)
+ local a=app.auth
+ return a.ok and a.connected and a.roles.org and a.roles.leader and a.gameNick and a.gameNick~=''
+end
+function O:thresholdDays()
+ return tonumber(self.app.terms and self.app.terms.policy and self.app.terms.policy.inactive_days) or 60
+end
+local function policyOK(self)
+ local t=self.app.terms
+ local n=tonumber(t and t.policy and t.policy.inactive_days)
+ return n and n>=1 and n<=3650 and n%1==0 and t:fresh()
+end
+function O:preview(filter)
+ filter=(filter or ''):lower()
+ if not policyOK(self) then self.note='Дождитесь загрузки порога неактивности с сервера.';return end
+ local a=self.app.auth
+ if self.batch or not leader(self.app) or not self.inactive or not self.completed or os.time()-self.completed>300 then
+  self.note='Нужен свежий полный список и фильтр неактивных.';return
+ end
+ local days=self:thresholdDays()
+ if days<1 then self.note='Проверьте порог неактивности.';return end
+ local targets,seen={},{}
+ for _,r in ipairs(self:filtered(filter,days)) do
+  local nick=r.nick:lower()
+  if not seen[nick] and nick~=a.gameNick:lower() and nick:match('^[a-z0-9_]+$') and #nick<=24 then
+   seen[nick]=true;targets[#targets+1]={nick=r.nick,last=r.last,rank=r.no,absent=r.absent}
+  end
+ end
+ if #targets==0 then self.note='Нет подходящих игроков.';return end
+ self.batch={items=targets,gen=a.generation,owner=a.gameNick,days=days,sent=0,skipped=0,filter=filter,noRent=self.noRent}
+end
+function O:cancel(reason)
+ local q=self.batch
+ if not q then return end
+ self.batch=nil
+ if q.running then self.completed=nil end
+ self.note=(reason or 'Отменено')..'. Команд отправлено '..q.sent..', пропущено '..q.skipped
+end
+function O:begin(reason)
+ local q=self.batch
+ if not q or q.running or #q.items==0 or not leader(self.app) then return end
+ if not policyOK(self) or not self.completed or os.time()-self.completed>300 then return self:cancel('Обновите состав и настройки') end
+ if not reason or #reason<2 or #reason>70 or reason:find('[%c{}]') or reason:match('^%s*/') then self.note='Укажите причину от 2 до 70 символов.';return end
+ q.reason=reason;q.running=true;q.index=1;q.next=os.time()+3
+ self.note='Увольнение по списку. F12 остановит оставшиеся команды.'
+end
+local function online(nick)
+ for id=0,1003 do
+  if sampIsPlayerConnected(id) then
+   local name=sampGetPlayerNickname(id)
+   if name and name:lower()==nick:lower() then return true end
+  end
+ end
+end
+function O:tickBatch()
+ local q=self.batch;if not q then return end
+ local app=self.app;local a=app.auth;local w=app.window
+ if not leader(app) or not policyOK(self) or q.gen~=a.generation or q.owner~=a.gameNick or not self.inactive or q.days~=self:thresholdDays()
+  or not w.open[0] or w.page~='offline' or not sampIsLocalPlayerSpawned() or sampGetGamestate()~=3
+  or not self.completed or os.time()-self.completed>300+(q.running and #q.items*5 or 0) then return self:cancel('Условия изменились') end
+ if not q.running or os.time()<q.next then return end
+ if app.sales.job or app.sales.after or app.dialogs.job or app.desk.binder.job or app.desk.binder.pending
+  or sampIsDialogActive() or sampIsChatInputActive() or (isPauseMenuActive and isPauseMenuActive()) then return end
+ local r=q.items[q.index]
+ if not r then return self:cancel('Список обработан') end
+ if not r.absent or r.absent<q.days or not r.nick:match('^[%w_]+$') or r.nick:lower()==a.gameNick:lower() then return self:cancel('Строка изменилась') end
+ local ok,id=sampGetPlayerIdByCharHandle(PLAYER_PED)
+ if not ok or (sampGetPlayerNickname(id) or ''):lower()~=q.owner:lower() then return self:cancel('Сменился аккаунт') end
+ q.next=os.time()+4;q.index=q.index+1
+ if online(r.nick) then q.skipped=q.skipped+1;self.note='В сети, пропущен '..r.nick;return end
+ if sampSendChat('/uninviteoff '..r.nick..' '..q.reason)==false then return self:cancel('Ошибка отправки') end
+ q.sent=q.sent+1;self.note='Отправлена команда для '..r.nick..'. F12 — остановить.'
 end
 return O

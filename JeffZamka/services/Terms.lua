@@ -56,7 +56,10 @@ function T:send(q)
   self:apply(d);self.next=os.time()+90;self.videos=d.videos or {}
   self.unread=d.unread or {};self.remaining=d.remaining or 0
   if self.first then self.popup=self.remaining>0;self.first=false end
-  if self.remaining==0 then self.popup=false end
+  if self.remaining==0 then
+   self.popup=false
+   if self.locked then self.locked=false;self.deferInput=nil;self.app.window.open[0]=self.hadWindow;self.app.window.page=self.previous or 'today' end
+  end
   if q.op=='publish' then self.post=nil;self.history=nil;self.tried=nil;self.note='Новость опубликована.';self.tab='history';self.reload={op='history',offset=0}
   elseif q.op=='save' then self.edit=nil;self.history=nil;self.note='Цены сохранены.'
   elseif q.op=='ack' then self.note='Прочтение отмечено.';self.archive=nil;self.tried=nil
@@ -67,13 +70,16 @@ function T:send(q)
 end
 function T:tick()
  local app=self.app;local a=app.auth;local r=a.roles or {};local w=app.window
- if not a.ok or not a.connected or not (r.org or r.family or r.leader or r.accessAdmin) then return end
- if self.popup and w.open[0] and w.page=='office' then self.popup=false end
- if self.popup and (not w.open[0] or w.page=='today') and not w.panel.open[0] and not app.desk.side[0]
-  and (not app.sales or not (app.sales.job or app.sales.after)) and not (app.dialogs and app.dialogs.job)
+ if not a.ok or not a.connected or not (r.org or r.family or r.leader or r.accessAdmin) then self.locked=false;return end
+ local desk=app.desk
+ if self.remaining>0 and self.unread[1] and os.time()>=(self.snooze or 0) and not w.panel.open[0] and not desk.side[0]
+  and not (app.sales and (app.sales.job or app.sales.after or (app.sales.payments and app.sales.payments.review)))
+  and not (app.dialogs and app.dialogs.job) and not (app.ledger and app.ledger.shots and app.ledger.shots[1])
+  and not (desk.offline and desk.offline.batch) and not (desk.binder and desk.binder.job)
   and (not sampIsLocalPlayerSpawned or sampIsLocalPlayerSpawned()) and not sampIsDialogActive()
   and not sampIsChatInputActive() and not (isPauseMenuActive and isPauseMenuActive()) then
-  self.popup=false;self.tab='inbox';w.page='office';w.open[0]=true
+  if not self.locked then self.hadWindow=w.open[0];self.previous=w.page end
+  self.popup=false;self.locked=true;self.tab='inbox';w.page='office';w.open[0]=true
  end
  if self.busy or self.queued or not app.http:idle() then return end
  if self.reload then local nextPage=self.reload;self.reload=nil;self:send(nextPage);return end

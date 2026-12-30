@@ -166,14 +166,14 @@ local function memberRow(line)
  if not nick then return end
  local rank=cells[2] or ''
  local number,name=rank:match('^%[%s*(%d+)%s*%]%s*(.*)$')
- local days=lower(rank):match('(%d+)%s*д[не]')
+ local days,hours=P.duration(rank)
  local warnings=cells[3] or ''
  local count,afk,other=warnings:match('(%d+)%s*%[(%d+)%]%s*/%s*(%d+)')
  local tasks=(cells[4] or ''):match('%d+')
  tag=tag and P.clean(tag) or nil
  return {id=tonumber(id),nick=nick,tag=tag,discount=lower(tag or '')=='вечна€ скидка',
   rankNumber=tonumber(number),rankName=P.clean((name or rank):gsub('%s*%(%d+%)%s*',' '):gsub('%s*%(%d+%s+[^%)]+%)','')),
-  rankText=rank,days=tonumber(days),warningsText=warnings,warnings=tonumber(count),
+  rankText=rank,days=days,hours=hours,warningsText=warnings,warnings=tonumber(count),
   afkWarnings=tonumber(afk),other=tonumber(other),tasks=tonumber(tasks)}
 end
 local function navigation(first)
@@ -219,6 +219,17 @@ function P.member(style,title,body,target,nick)
  if nextIndex and #signature>0 then return nextIndex,'next',nil,table.concat(signature,',') end
  if #signature==0 then return nil,'empty' end
  return nil,'absent'
+end
+function P.duration(text)
+ local s=lower(P.clean(text))
+ local days=tonumber(s:match('(%d+)%s*д[не]') or s:match('(%d+)%s*д%.') or '')
+ local hours=tonumber(s:match('(%d+)%s*час') or s:match('(%d+)%s*ч[%.%)]') or '')
+ return days,hours
+end
+function P.remaining(row)
+ local a=row.days and (row.days..' дн.') or ''
+ if row.hours then a=a..(a~='' and ' ' or '')..row.hours..' ч.' end
+ return a~='' and ('ќсталось '..a) or '—рок не указан'
 end
 P.lower=lower
 return P

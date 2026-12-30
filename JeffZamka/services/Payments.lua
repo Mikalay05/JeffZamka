@@ -48,15 +48,56 @@ function Pay:active(w)
   and self.l.selected==w.s.body.id and w.s.buyer==w.n and os.time()<w.untilTime
   and sampGetGamestate()==3 and sampIsLocalPlayerSpawned()
 end
+-- Never charge a buyer more than the outstanding reservation.
+function Pay:matchAmount(w,n,more)
+ if n<w.n then
+  self.review={watch=w,actual=n,more=more or {}}
+  w.untilTime=os.time()+300
+  return say('Частичный взнос. Получено '..fmt(n)..', ожидалось '..fmt(w.n)..'. Проверьте зачёт в /jm.')
+ end
+ local used=w.n
+ if self.l:addPayment(w.s,used,w.nick,'chat',used) then
+  self.sales.watching=nil
+  if n>used then
+   w.s.payments[#w.s.payments].actual=n
+   say('Взнос '..fmt(n)..'. Зачтено '..fmt(used)..'. Вне сделки '..fmt(n-used)..'.')
+  end
+ end
+end
+function Pay:resolve(x)
+ local r=self.review
+ if not r or r~=x.review then return end
+ local w=r.watch
+ if self.sales.watching~=w or not self:active(w) or not samePlayer(w.s) then
+  self.review=nil;return say('Условия изменились. Сверьте чат и сделку в /jp.')
+ end
+ local n=x.n
+ if n and (n<1 or n%1~=0 or n>math.min(w.n,r.actual)) then return say('Укажите сумму в пределах взноса и остатка.') end
+ if n then
+  if not self.l:addPayment(w.s,n,w.nick,'chat',n) then return end
+  w.s.payments[#w.s.payments].actual=r.actual
+  if n<r.actual then say('Вне сделки осталось '..fmt(r.actual-n)..'.') end
+ end
+ self.review=nil
+ if r.opened then self.sales.app.window.open[0]=false end
+ w.n=w.s.buyer;w.untilTime=os.time()+120
+ if w.n<=0 then self.sales.watching=nil
+ elseif r.more[1] then
+  self:matchAmount(w,table.remove(r.more,1),r.more)
+ else say('Осталось от покупателя '..fmt(w.n)..'. Изменить резерв можно в /jp.') end
+end
 function Pay:buyerEvent(text)
  local w=self.sales.watching
  if not w or not self:active(w) then return end
  local who,id,n=self:parse(text)
- if who~=w.nick or id~=w.id or n~=w.n or not samePlayer(w.s) then return end
+ if who~=w.nick or id~=w.id or not n or n<=0 or not samePlayer(w.s) then return end
  local ok,myId=sampGetPlayerIdByCharHandle(PLAYER_PED)
  if not ok or sampGetPlayerNickname(myId)~=w.me then return end
- self.sales.watching=nil
- self.l:addPayment(w.s,n,who,'chat',n)
+ if self.review and self.review.watch==w then
+  self.review.more[#self.review.more+1]=n
+  return
+ end
+ self:matchAmount(w,n)
 end
 function Pay:parse(text)
  local nick,id,v=text:match('^%[Семья %(Новости%)%]%s+([%w_]+)%[(%d+)%]:%s+Пополнил склад семьи на%s+:CASH:([%d%., ]+)[!]?%s*$')
@@ -81,9 +122,23 @@ function Pay:proof(j,arg)
  if not pending and payer:lower()~=s.body.player:lower() and n>share+extra-(s.buyer or 0) then
   return say('Часть доплаты ожидается от покупателя. Для отмены резерва: /jbuyer 0')
  end
+ local buyer=payer:lower()==s.body.player:lower()
+ local actual=n
+ if buyer then
+  if self.review and self.review.watch.s==s then return say('Сначала проверьте частичный взнос в /jm.') end
+  local limit=(s.buyer or 0)>0 and math.min(extra,s.buyer) or extra
+  if limit<=0 then return say('Доплата уже внесена.') end
+  n=math.min(n,limit)
+ end
  if self.l:addPayment(s,n,payer,'manual',pending and pending.extra) then
   s.pendingPay=nil
-  if payer:lower()==s.body.player:lower() then self.sales.watching=nil end
+  if buyer then
+   self.sales.watching=nil
+   if actual>n then
+    s.payments[#s.payments].actual=actual
+    say('Зачтено '..fmt(n)..'. Вне сделки '..fmt(actual-n)..'.')
+   end
+  end
  end
 end
 function Pay:unlock(j,arg)
@@ -148,6 +203,15 @@ function Pay:tick()
   sales.watching=nil
   if self.l.selected==w.s.body.id and w.s.buyer>0 and w.s.owner==sales.app.auth.id then
    self.l:noticeFor(w.s,'Резерв сохранён. /jbuyer - снова ждать')
+  end
+ end
+ if self.review then
+  local app=sales.app;local win=app.window
+  if self.review.watch~=sales.watching then self.review=nil
+  elseif not self.review.shown and not sales.job and not sales.after and not sales.d.job and not win.panel.open[0]
+    and not sampIsDialogActive() and not sampIsChatInputActive() and not (isPauseMenuActive and isPauseMenuActive())
+    and not (app.desk and app.desk.side[0]) and not (app.terms and app.terms.locked) then
+   self.review.opened=not win.open[0];self.review.shown=true;win.open[0]=true
   end
  end
  if not self.keyError then

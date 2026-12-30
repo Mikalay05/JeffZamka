@@ -90,7 +90,7 @@ function B:execute(request)
  for _,s in ipairs(lines) do
   if s:find("[{}]") or #s>144 or s:find('%c') or s:match('^%s*[/.!@]') then return self:stop('Проверьте длину фраз и символы.') end
  end
- self.job={lines=lines,target=request.target,gen=a.generation,next=0,index=1,expires=os.time()+90}
+ self.job={lines=lines,target=request.target,gen=a.generation,next=0,index=1,expires=os.time()+210}
  self.note='Расценки готовы. Остановка /zpstop'
 end
 function B:sync(edited)
@@ -133,6 +133,14 @@ function B:start(n,target)
  self.pending={rank=n,target=target,gen=self.app.auth.generation,number=self.number,expires=os.time()+16}
  self:sync()
 end
+function B:observe(line)
+ local j=self.job
+ if not j or not j.last or os.time()-j.last>2 or not P.lower(line):match('^%[ошибка%]%s*не флуди[!%.]*%s*$') then return end
+ local i=j.index-1
+ if j.retried==i then return self:stop('Сервер повторно отклонил строку '..i..'. Биндер остановлен.') end
+ j.index=i;j.last=nil;j.retried=i;j.next=os.time()+7
+ self.note='Антифлуд. Повтор строки '..i..' через 7 секунд.'
+end
 function B:tick()
  if not self:may() then
   self.nextSync=0
@@ -160,10 +168,13 @@ function B:tick()
  end
  if now>=j.expires or j.gen~=app.auth.generation or j.target and
   (not sampIsPlayerConnected(j.target.id) or sampGetPlayerNickname(j.target.id)~=j.target.nick) then return self:stop('Бинд прерван. Проверьте собеседника.') end
+ if j.index>#j.lines then
+  if now>=j.last+3 then self:stop('Расценки отправлены.') end
+  return
+ end
  if now<j.next or sampIsChatInputActive() or sampIsDialogActive() or not sampIsLocalPlayerSpawned() or app.dialogs.job
-  or app.sales.job or app.sales.after or app.family.task or (isPauseMenuActive and isPauseMenuActive()) then return end
+  or app.sales.job or app.sales.after or app.sales.explain or app.family.task or (isPauseMenuActive and isPauseMenuActive()) then return end
  if sampSendChat(j.lines[j.index])==false then return self:stop('Фраза отклонена игрой.') end
- j.index=j.index+1;j.next=now+2
- if j.index>#j.lines then self:stop('Расценки отправлены.') end
+ j.index=j.index+1;j.last=now;j.next=now+4
 end
 return B
