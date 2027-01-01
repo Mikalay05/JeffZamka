@@ -231,6 +231,7 @@ function S:start(key,arg,buyerPlan,restore,explain)
   local reason=key=='uninvsr' and 'Покупка ранга' or 'Аренда'..(rank and ' (Возврат на '..rank..')' or '')
   return sampSendChat('/uninvite '..j.id..' '..reason)
  end
+ j.explain=explain==true or (explain==nil and self.cfg.explainSale~=false)
  if key=='jrestore' then
   if not j.recovery or not j.recovery:find('%S') or not valid(rank,1,10) then return say('Укажите ранг и причину восстановления.') end
   j.kind='reissue';j.rank=rank
@@ -253,7 +254,7 @@ function S:start(key,arg,buyerPlan,restore,explain)
   return self:command(j,'root','/lmenu')
  end
  j.percent=terms and terms.policy.pct or 50
- j.buyerPlan=buyerPlan;j.explain=explain==true or (explain==nil and self.cfg.explainSale~=false)
+ j.buyerPlan=buyerPlan
  if key=='jrenew' or key=='jdiscount' then
   j.kind=key=='jdiscount' and 'loyal' or 'renew'
   if j.kind=='renew' then
@@ -268,6 +269,7 @@ function S:start(key,arg,buyerPlan,restore,explain)
  j.kind=key=='jrent' and 'rent' or 'discount'
  j.days=args[4] and tonumber(args[4]) or 30
  j.rank=rank;j.total=T.money(args[3],true)
+ if key=='sr' and not args[4] then j.days=T.buyDays(j.rank,j.total) end
  if #args>4 or not valid(j.rank,1,10) or not valid(j.days,1,3660) or not j.total or (args[4] and not tonumber(args[4])) then
   return say('/sr ID ранг сумма [дни] или /jrent ID ранг сумма [дни]')
  end
@@ -283,7 +285,7 @@ function S:start(key,arg,buyerPlan,restore,explain)
     end
    end
    local q,why=terms:quote(mode,j.rank,j.days,restore.upgrade,restore.rank,restore.source,restore.left)
-   if not q or q.days~=j.days or q.total~=j.total then return say(why or 'Изменились условия. Пересчитайте стоимость.') end
+   if not q or q.days~=j.days or (restore.manual and q.total~=restore.suggested) or (not restore.manual and q.total~=j.total) then return say(why or 'Изменились условия. Пересчитайте стоимость.') end
    j.upgraded=restore.upgrade;j.quoted=true;j.credit=q.credit;j.left_days=q.left
   end
  end
@@ -499,7 +501,16 @@ function S:onMessage(text)
    return say('Сервер остановил пояснение из-за флуда. Жду ответ на предложение.')
   end
   if low:find('отсутствует жилье',1,true) or low:find('нет жилья',1,true) then
-   return self:stop((j.nick or 'Игрок')..' без жилья. Приём невозможен. Сделка и взнос отменены.')
+   self:stop()
+   sampAddChatMessage('[Jeff] '..(j.nick or 'Игрок')..' без жилья. Система отказала в приёме.',0xFF9977)
+   sampAddChatMessage('[Jeff] Жильё нужно постоянно. Без него система автоматически исключит игрока.',0xFFCF63)
+   if j.nick and j.id and j.explain~=false and (j.explain or self.cfg.explainSale~=false)
+      and (j.phase=='invite' or j.kind=='discount' or j.kind=='rent') then
+    self.explain={job=j,lines={'Система не даёт принять вас в организацию без жилья.',
+     'Жильё нужно иметь постоянно. Если его потерять, система автоматически исключит вас.'},
+     at=os.time()+1,expires=os.time()+20}
+   end
+   return
   end
   if j.kind=='discount' or j.kind=='rent' then
    local msg=P.lower(s)

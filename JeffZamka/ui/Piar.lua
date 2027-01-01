@@ -40,6 +40,7 @@ local function editor(w,a,e)
  w:heading(d.index and 'Фраза '..d.index or 'Новая фраза')
  label('Одна строка. Вставьте {phone} на месте номера телефона.')
  label('Показывать, только если свободен ранг. Без свежих данных фраза пропускается.')
+ label('При одном свободном месте после номера ранга появится (ласт слот).')
  local mark=read(d.text):match('^%s*{slot([1-9])}')
  for n=0,9 do
   if n>0 then I.SameLine() end
@@ -50,7 +51,8 @@ local function editor(w,a,e)
  end
  field('##adtext',d.text,-1)
  local text=read(d.text)
- if d.previous~=text or d.phone~=a:phone() then
+ if d.previous~=text or d.phone~=a:phone() or d.previewAt~=os.time() then
+  d.previewAt=os.time()
   d.previous=text;d.phone=a:phone()
   d.cmd,d.why=a:line('fam',text,true)
  end

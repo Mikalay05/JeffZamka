@@ -9,6 +9,10 @@ function D.new(auth,details)
  return setmetatable({auth=auth,details=details,values={}},D)
 end
 function D:stop(reason)
+ if self.job and self.job.kind=='roster' and self.roster then
+  self.roster.pending=false
+  if not self.roster.complete then self.roster.note=reason or 'Чтение прервано. Обновите состав.' end
+ end
  self.job=nil
  if reason then say(reason) end
 end
@@ -21,6 +25,9 @@ function D:start(kind,player,nick)
  if not self.auth.ok or not self.auth.connected or not (roles.org or (chief and (kind=='salary' or kind=='slots'))) then return say('Нужна авторизация зама организации.') end
  if sampIsDialogActive() then return say('Сначала закройте текущий диалог.') end
  if kind=='member' then self.values.member=nil end
+ if kind=='roster' then
+  self.roster={pending=true,note='Читаю первую страницу...',rows={},seen={},lines={},gen=self.auth.generation}
+ end
  self.job={kind=kind,page=1,seen={},player=player,nick=nick,phase='start',deadline=os.time()+10,generation=self.auth.generation}
 end
 local function nickname(id)
@@ -83,6 +90,36 @@ function D:onDialog(id,style,title,body)
  P.trace('org','%s/%s id=%s style=%s стр=%s',j.kind or 'probe',j.phase,tostring(id),tostring(style),tostring(j.page))
  if j.probe then return j.probe:dialog(j,id,style,title,body) end
  if os.time()>=j.deadline or j.generation~=self.auth.generation then return self:stop() end
+ if j.kind=='roster' then
+  if j.phase~='read' or not self.roster then return self:stop('Чтение отменено. Окно изменилось.') end
+  local pg,why=P.roster(style,title,body)
+  if not pg then
+   if P.online(title) and type(body)=='string' then
+    for raw in body:gmatch('[^\r\n]+') do
+     self.roster.lines[#self.roster.lines+1]=P.clean(raw):gsub('\t','   |   ')
+    end
+   end
+   return self:stop(why..'. Ничего не выбрано.')
+  end
+  local v=self.roster
+  if j.page>100 or #v.rows+#pg.rows>1004 then return self:stop('Слишком много страниц.') end
+  for _,r in ipairs(pg.rows) do
+   if v.seen[r.id] then return self:stop('Повтор ID. Обновите состав.') end
+   v.seen[r.id]=true;v.rows[#v.rows+1]=r
+  end
+  v.lines[#v.lines+1]=P.clean(title)..'   /   стр. '..j.page
+  for _,line in ipairs(pg.lines) do v.lines[#v.lines+1]=line end
+  if not pg.next then
+   v.complete=true;v.at=os.time()
+   v.note=os.date('%H:%M:%S')..'   /   '..#v.rows..' игроков, стр. '..j.page
+   if #v.rows~=pg.total then v.note=v.note..'   /   в заголовке '..pg.total end
+   self:stop()
+  else
+   v.note='Читаю стр. '..(j.page+1)..'...'
+   j.page=j.page+1;j.phase='select';j.id=id;j.index=pg.next
+  end
+  return false
+ end
  if j.kind=='member' and j.phase=='card' then
   self:stop()
   if j.renew then return self.sales:card(j.renew,j.row,id,style,title,body) end
@@ -152,9 +189,10 @@ function D:update()
   if sampIsChatInputActive() then return end
   if sampIsDialogActive() then return self:stop('Закройте диалог.') end
   j.phase=(j.kind=='slots' or j.kind=='salary') and 'menu' or 'read'
-  if sampSendChat((j.kind=='online' or j.kind=='member') and '/members' or '/lmenu')==false then self:stop('Ошибка отправки команды.') end
+  if sampSendChat((j.kind=='online' or j.kind=='member' or j.kind=='roster') and '/members' or '/lmenu')==false then self:stop('Ошибка отправки команды.') end
  elseif j.phase=='select' then
   if sampIsDialogActive() then return self:stop('Меню уже открыто. Выбор отменён.') end
+  if j.kind=='roster' and (not self.roster or not self.auth.roles.org) then return self:stop() end
   if j.kind=='member' then
    if nickname(j.player)~=j.nick then return self:stop('Игрок вышел или ID изменился.') end
    if j.turn then

@@ -59,6 +59,7 @@ function R:start(arg)
   say('Запрос принят. Дождитесь завершения.')
 end
 function R:clear()
+ self.metrics=nil
  self.queue={};self.job=nil;self.remote={};self.status={};self.localRows={};self.checking=nil;self.note=nil;self.ready=0
 end
 -- The read-only binder reply already includes both latest DB snapshots.
@@ -136,9 +137,49 @@ end
 function R:free()
  return not (self.d.sales and self.d.sales.job) and not self.d.job and not self.d.details.pending and not sampIsDialogActive() and not sampIsChatInputActive() and self.a.http:idle()
 end
+-- Short low-priority buffer, bound to one session. No effect on the sales queue.
+function R:observe(style,title,body)
+ local a=self.a
+ if not a.ok or not a.connected or not (a.roles.org or self:chief()) then return end
+ local kind,value=require('JeffZamka.services.OrgParser').measure(style,title,body)
+ if not kind or not a.gameNick or a.gameNick=='' then return end
+ local ok,id=sampGetPlayerIdByCharHandle(PLAYER_PED)
+ if not ok or (sampGetPlayerNickname(id) or ''):lower()~=a.gameNick:lower() then return end
+ local now=os.time()
+ local m=self.metrics
+ if not m or m.gen~=a.generation then m={gen=a.generation,queue={},last={},retry=0};self.metrics=m end
+ local prev=m.last[kind]
+ if prev and value==prev.value and now-prev.at<60 then return end
+ m.last[kind]={value=value,at=now}
+ local q=m.queue
+ if #q>=32 then table.remove(q,m.busy and 2 or 1) end
+ q[#q+1]={action='measure',kind=kind,value=value,nick=a.gameNick,event_id=U.uuid(),
+  epoch=math.floor(U.serverTime and U.serverTime() or now)}
+end
+function R:sendMeasure()
+ local m=self.metrics;local a=self.a
+ if not m then return end
+ if m.gen~=a.generation or not a.ok then self.metrics=nil;return end
+ if m.busy or #m.queue==0 or os.time()<m.retry or not a.connected or not a.http:idle() then return end
+ if (self.d.sales and self.d.sales.job) or self.d.job or self.d.details.pending then return end
+ local q=m.queue;local e=q[1]
+ if (U.serverTime and U.serverTime() or os.time())-e.epoch>870 then table.remove(q,1);return end
+ m.busy=true
+ a.http:request(a.token,e,function(code,data)
+  if self.metrics~=m or m.gen~=a.generation then return end
+  m.busy=false
+  if code==200 and data and data.success then
+   table.remove(q,1);m.errors=0;m.retry=os.time()+1
+  else
+   if a.debug and a.debug.trace then a.debug:trace('Directory',e.kind,tostring(code)) end
+   if code>=400 and code<500 and code~=429 then table.remove(q,1) end
+   m.errors=math.min(5,(m.errors or 0)+1);m.retry=os.time()+math.min(120,5*2^m.errors)
+  end
+ end)
+end
 -- The game roster is read on explicit request only.
 function R:update()
- if not self.job and #self.queue==0 then return end
+ if not self.job and #self.queue==0 then return self:sendMeasure() end
  local now=os.time()
  local j=self.job
  if not self:allowed() or (j and j.generation~=self.a.generation) or (#self.queue>0 and self.generation~=self.a.generation) then

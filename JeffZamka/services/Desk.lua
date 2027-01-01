@@ -20,7 +20,9 @@ function D:reset()
  self.binder=Binder.new(self.app);self.chat=Channels.new(self.app)
  self.side=require('mimgui').new.bool(false);self.team={days=1};self.receipt={}
  self.layout=nil;self.tabHeld=nil;self.held_keys={};self.capture=nil;self.captureReady=false;self.keyNote=nil
+ if self.app.dialogs then self.app.dialogs.roster=nil end
  self.offline=Offline.new(self.app);self.near=nil;self.dossier=nil
+ self.call=nil;self.callStatus=nil;self.callAfter=nil
  self.app.window.workspace=nil
  self.names={};self.lastFamily=nil;self.app.window.reportOwner=nil;self.app.window.leaderArea=nil;N.reset(self.app)
 end
@@ -38,13 +40,132 @@ local function sum(s)
  local n=s:gsub(':[uU]%x+:',''):match('(%d[%d%. ]*)%s*%.?$')
  return n and tonumber((n:gsub('[%. ]','')))
 end
+-- One explicit click, one lookup, at most one call. No phone numbers on disk.
+local function sameTarget(app,c)
+ local a,w=app.auth,app.window
+ if not a.ok or not a.connected or a.generation~=c.gen or not (a.roles.org or a.roles.family)
+   or sampGetGamestate()~=3 or not sampIsLocalPlayerSpawned() then return false end
+ local ok,me=sampGetPlayerIdByCharHandle(PLAYER_PED)
+ if not ok or c.id==me or not sampIsPlayerConnected(c.id)
+   or (sampGetPlayerNickname(c.id) or ''):lower()~=c.nick:lower() then return false end
+ if c.source=='panel' then
+  return w.panel.open[0] and w.panel.bound==c.id and w.panel.nick==c.nick
+ end
+ local v=app.dialogs.roster
+ if c.source~='roster' or not a.roles.org or not w.open[0] or w.page~='roster'
+   or not v or not v.complete or v.gen~=c.gen or v~=c.list then return false end
+ for _,r in ipairs(v.rows) do
+  if r.id==c.id and r.nick==c.nick then return true end
+ end
+ return false
+end
+function D:endCall(text,ok)
+ local c=self.call
+ if not c then return end
+ self.call=nil
+ if sampAddChatMessage then sampAddChatMessage('[Jeff] '..c.nick..' | '..text,ok and 0x77EEAA or 0xFFBB66) end
+ self.callStatus={id=c.id,nick=c.nick,source=c.source,text=text,ok=ok,untilTime=os.time()+6}
+end
+function D:startCall(x)
+ if self.call or not x or type(x.nick)~='string' or type(x.id)~='number' or x.id<0 or x.id>1003 or x.id%1~=0 then return end
+ local now=Offline.now()
+ self.call={id=x.id,nick=x.nick,source=x.source,gen=self.app.auth.generation,list=x.list,
+  phase='ready',deadline=now+18}
+ self.callStatus=nil
+ if not sameTarget(self.app,self.call) then return self:endCall('Игрок вышел или ID сменился.') end
+ if now<(self.callAfter or 0) then return self:endCall('Подождите пару секунд.') end
+end
+-- /number can produce chat and a single-button message box, in either order.
+-- Both belong to the same lookup. A duplicate must not restart its timer.
+local function takePhone(self,c,phone,now)
+ if c.phone and c.phone~=phone then
+  self:endCall('Номера в ответах различаются. Звонок отменён.')
+  return false
+ end
+ if not c.phone then
+  c.phone=phone;c.phase='dial';c.due=now+1.5;c.deadline=c.due+8
+ end
+ return true
+end
+function D:phoneDialog(id,style,title,b1,b2,body)
+ local c=self.call
+ local now=Offline.now()
+ if not c or (c.phase~='number' and c.phase~='dial') or now>=c.deadline then return end
+ local P=require 'JeffZamka.services.OrgParser'
+ local function norm(v) return P.lower(P.clean(v)):gsub('%s+',' ') end
+ if norm(title)~='телефонная книга' then return end
+ if self.cancelF12 or not sameTarget(self.app,c) then return self:endCall('Вызов отменён.') end
+ if type(id)~='number' or id<0 or id>32767 or style~=0 or norm(b1)~='закрыть' or P.clean(b2)~='' then
+  return self:endCall('Неизвестный вид телефонной книги. Проверьте окно вручную.')
+ end
+ local who,pid,raw=norm(body):match('^игрок%s*:%s*([%w_]+)%s*%[(%d+)%]%s*номер телефона%s*:%s*(.-)%s*$')
+ if not who or tonumber(pid)~=c.id or who~=c.nick:lower() then
+  return self:endCall('Не удалось подтвердить игрока в телефонной книге.')
+ end
+ local phone=U.numberReply(who..'['..pid..']: '..raw,c.id,c.nick)
+ if not phone then return self:endCall('Не удалось прочитать номер в телефонной книге.') end
+ if not takePhone(self,c,phone,now) then return end
+ -- Acknowledge only this validated incoming dialog. Never dismiss the current game UI.
+ local ok,sent=pcall(sampSendDialogResponse,id,1,-1,'')
+ if not ok or sent==false then
+  return self:endCall('Не удалось закрыть телефонную книгу. Звонок отменён.')
+ end
+ return false
+end
+function D:callText(id,nick)
+ local c=self.call
+ if c and c.id==id and c.nick==nick then
+  return c.phase=='ready' and 'Жду меню' or c.phase=='number' and 'Ищу номер' or 'Набираю', 'accent'
+ end
+ local m=self.callStatus
+ if m and os.time()<m.untilTime and m.id==id and m.nick==nick then return m.text,m.ok and 'positive' or 'warning' end
+end
+function D:tickCall()
+ local c,app=self.call,self.app
+ local now=Offline.now()
+ if not sameTarget(app,c) then return self:endCall('Игрок или окно изменились.') end
+ if now>=c.deadline then
+  if c.phase=='number' then return self:endCall('Нет ответа /number.') end
+  if c.phone and sampIsDialogActive() then return self:endCall('Номер получен, но открыто игровое окно. Повторите звонок.') end
+  return self:endCall(c.phone and 'Номер получен, но команда занята. Повторите звонок.' or 'Не удалось начать поиск номера.')
+ end
+ if self.binder.job or self.binder.pending then return self:endCall('Сначала остановите бинд по F12.') end
+ if app.sales.job or app.sales.after or app.sales.explain or (app.family and app.family.task)
+    or self.offline.batch or (app.piar and (app.piar.vr or app.piar.number)) then
+  return -- keep the verified reply while another command finishes, up to deadline
+ end
+ if c.phase=='number' then return end
+ if app.dialogs.job or (app.window.panel.probe and app.window.panel.probe.level)
+    or sampIsDialogActive() or sampIsChatInputActive() or (isPauseMenuActive and isPauseMenuActive()) then return end
+ if c.phase=='ready' then
+  c.phase='number';c.deadline=now+8;self.callAfter=now+3
+  if sampSendChat('/number '..c.id)==false then self:endCall('Не удалось запросить номер.') end
+ elseif c.phase=='dial' and now>=c.due then
+  self.callAfter=now+3
+  c.phase='sending'
+  local ok,result=pcall(sampSendChat,'/call '..c.phone)
+  if not ok or result==false then return self:endCall('Не удалось вызвать игрока.') end
+  self:endCall('Команда /call отправлена.',true)
+ end
+end
 function D:observe(msg)
  local a=self.app.auth
  if not a.ok or not a.connected or type(msg)~='string' then return end
- if not self.app.window.settings.chatOff then self.chat:add(msg) end
  local line=U.clean(msg)
- if self.offline.batch and self.offline.batch.running and line:match('^%[Ошибка%]') then self.offline:cancel('Ошибка сервера') end
- if self.binder.job then self.binder:observe(line) end
+ local c=self.call
+ if c and (c.phase=='number' or c.phase=='dial') and c.gen==a.generation and Offline.now()<c.deadline then
+  local num=U.numberReply(line,c.id,c.nick)
+  if num then
+   takePhone(self,c,num,Offline.now())
+  elseif c.phase=='number' and line:match('^%[Ошибка%]') then self:endCall('Сервер отклонил запрос номера.') end
+ end
+ if self.binder.job and self.binder:observe(line) then return false end
+ if not self.app.window.settings.chatOff then self.chat:add(msg) end
+ local batch=self.offline.batch
+ if batch and batch.running and line:match('^%[Ошибка%]') then
+  local msg=line:gsub('^%[Ошибка%]%s*',''):gsub('[%.!]+$','')
+  self.offline:cancel((batch.target or 'Стоп')..' — '..msg)
+ end
  if a.roles.family then
   local left=line:match('^%[Семья %(Новости%)%]%s+([%w_]+)%[%d+%]:%s*самостоятельно покинул семью!%s*$')
   if left then return self:field({kind='family_exit',player=left}) end
@@ -176,6 +297,7 @@ function D:dispatch(i)
     if #c:pins()>1 then cfg.chatUnpinned[x.tab]=true;c.unread[x.tab]=nil;c.popups[x.tab]=nil end
     if not c:pinned(c.tab) then c:select(c:pins()[1]) end
    else cfg.chatUnpinned[x.tab]=false end
+  elseif x.key=='opacity' then cfg.inviteOpacity=x.value
   elseif x.key=='goal' then cfg.goalX=x.x;cfg.goalY=x.y end
   -- x.key=='layout': размеры уже изменены ползунками, здесь только сохранение
   if not app.storage:saveJson(app.storage.settings,cfg) then N.say('Настройки не сохранены.',true) end
@@ -206,6 +328,20 @@ function D:dispatch(i)
  elseif op=='zp' then self.binder:start(x.rank,x.target)
  elseif op=='stop' then self.binder:stop('Бинд остановлен.')
  elseif op=='link' then link(x)
+ elseif op=='dial' then self:startCall(x)
+ elseif op=='cancelCall' then self:endCall('Вызов отменён.')
+ elseif op=='roster' and a.roles.org then
+  if app.sales.after or (self.offline.batch and self.offline.batch.running) then return N.say('Дождитесь завершения операции.') end
+  app.dialogs:start('roster')
+ elseif op=='fromRoster' and a.roles.org then
+  local v=app.dialogs.roster
+  local ok,own=sampGetPlayerIdByCharHandle(PLAYER_PED)
+  if not v or v.gen~=a.generation or not v.complete or not ok or own==x.id or not sampIsPlayerConnected(x.id)
+   or (sampGetPlayerNickname(x.id) or ''):lower()~=x.nick:lower() then
+   if v then v.note='Игрок вышел или ID сменился. Обновите состав.' end
+   return
+  end
+  app.window.panel:show(tostring(x.id))
  elseif op=='offline' then self.offline:start()
  elseif op=='dismiss' then self.offline:begin(x)
  elseif op=='alerts' then
@@ -228,6 +364,7 @@ function D:register(e)
   v=U.trim(v or '')
   if v=='' then d:open('receipt') else d:push('work',{action='receipt',id=v}) end
  end)
+ sampRegisterChatCommand('jmembers',open('roster'))
  sampRegisterChatCommand('joffline',open('offline'))
  sampRegisterChatCommand('jreport',open('report'))
  sampRegisterChatCommand('jwho',function(n)
@@ -238,6 +375,8 @@ function D:register(e)
  sampRegisterChatCommand('zpstop',function()d.binder:stop('Бинд остановлен.')end)
  -- свои сообщения из строки чата игры; автоматические отправки скрипта не считаются
  local function typed(text)
+  local j=d.binder.job
+  if j and not j.sending then j.interrupted=true end
   if d.app.botSend or not d.app.auth.ok or d.app.window.settings.chatOff then return end
   pcall(d.chat.typed,d.chat,text)
  end
@@ -394,11 +533,13 @@ function D:tick()
  local f12=self.cancelF12 or (type(isKeyDown)=='function' and isKeyDown(0x7B))
  self.cancelF12=nil
  if f12 then
+  if self.call then self:endCall('Вызов отменён.') end
   if self.offline.batch then self.offline:cancel('Остановлено по F12') end
   if self.binder.pending or self.binder.job then self.binder:stop('Биндер остановлен по F12.') end
   if self.app.sales then self.app.sales.explain=nil;if self.app.sales.job then self.app.sales.job.explain=nil end end
  end
  if self.offline.batch then self.offline:tickBatch() end
+ if self.call then self:tickCall() end
  if type(isKeyDown)=='function' then
   local pressed=isKeyDown(0x12) and isKeyDown(0x4D)
   if pressed and self.held==false and not sampIsDialogActive() and not sampIsChatInputActive() and not (isPauseMenuActive and isPauseMenuActive()) then

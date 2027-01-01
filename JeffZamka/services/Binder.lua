@@ -4,6 +4,7 @@ local N=require 'JeffZamka.services.Notices'
 local P=require 'JeffZamka.services.OrgParser'
 local B={};B.__index=B
 local BACKGROUND,ACTIVE,RETRY=300,90,30
+local INTERVAL_MS,RETRY_WINDOW_MS=900,10000
 local function money(n)
  if not n then return 'нет данных' end
  if n%1000~=0 then return string.format('%.0f',n) end
@@ -30,6 +31,11 @@ function B:recentSlots()
  return age and self.at and age+math.max(0,os.time()-self.at)<=1800
 end
 -- Use the last recorded roster for quotes. Unattended ads still need a fresh roster.
+function B:lastSlot(n,quote)
+ if not quote and not self:recentSlots() then return false end
+ local r=B.rowAt(self.data.ref.slots,n)
+ return r and not r.unlimited and tonumber(r.used) and tonumber(r.limit) and r.limit-r.used==1 or false
+end
 function B:free(n,forAd)
  if forAd and not self:recentSlots() then return end
  local r=B.rowAt(self.data and self.data.ref and self.data.ref.slots,n)
@@ -44,6 +50,7 @@ function B:expand(text,n,legacy)
   if not r or r>9 then return 'слоты не указаны' end
   local free=self:free(r)
   if free==nil then return 'слоты уточняются' end
+  if free and self:lastSlot(r,true) then return ':u1f7e1:' end
   return free and ':u1f7e2:' or ':u1f534: мест нет'
  end
  local function salary(r)
@@ -91,7 +98,7 @@ function B:execute(request)
   if s:find("[{}]") or #s>144 or s:find('%c') or s:match('^%s*[/.!@]') then return self:stop('Проверьте длину фраз и символы.') end
  end
  self.job={lines=lines,target=request.target,gen=a.generation,next=0,index=1,expires=os.time()+210}
- self.note='Расценки готовы. Остановка /zpstop'
+ self.note='Готово строк — '..#lines..'. Отмена по F12.'
 end
 function B:sync(edited)
  if not self:may() or self.busy then return end
@@ -130,16 +137,42 @@ function B:sync(edited)
 end
 function B:start(n,target)
  if not self:may() or self.job or self.pending then return N.say('Проверьте права и остановите предыдущий бинд.') end
- self.pending={rank=n,target=target,gen=self.app.auth.generation,number=self.number,expires=os.time()+16}
+ local a=self.app.auth
+ local request={rank=n,target=target,gen=a.generation,number=self.number,expires=os.time()+16}
+ local age=self.at and os.time()-self.at
+ if self.data and self.session==a.session and self.gen==a.generation and not self.failed and not self.busy
+    and age and age>=0 and age<10 then return self:execute(request) end
+ self.pending=request
  self:sync()
 end
+-- Milliseconds, with at most one row per game tick even after a long pause.
+local function sendClock()
+ if type(getGameTimer)=='function' then return getGameTimer() end
+ return os.time()*1000
+end
+local function rejected(line)
+ local msg=P.lower(P.clean(line)):gsub('^%[%d%d:%d%d:%d%d%]%s*',''):match('^%[ошибка%]%s*(.+)$')
+ if not msg then return false end
+ return msg:match('^не флуди[!%.]*%s*$') or msg:match('^не флудите[!%.]*%s*$')
+  or msg:match('похож%S*%s+сообщени') or msg:match('одинаков%S*%s+сообщени')
+  or msg:match('сообщени%S*%s+слишком похож')
+end
+-- Only consume a warning linked to this job's latest outgoing line.
 function B:observe(line)
  local j=self.job
- if not j or not j.last or os.time()-j.last>2 or not P.lower(line):match('^%[ошибка%]%s*не флуди[!%.]*%s*$') then return end
+ if not j or not j.last or j.interrupted or not self:may() or j.gen~=self.app.auth.generation
+    or os.time()>=j.expires or not rejected(line) then return end
+ local elapsed=sendClock()-j.last
+ if elapsed<0 or elapsed>2000 then return end
+ if j.retryIndex==j.index then return true end -- same refusal before the next attempt
  local i=j.index-1
- if j.retried==i then return self:stop('Сервер повторно отклонил строку '..i..'. Биндер остановлен.') end
- j.index=i;j.last=nil;j.retried=i;j.next=os.time()+7
- self.note='Антифлуд. Повтор строки '..i..' через 7 секунд.'
+ -- A new row gets a single time budget starting at its original send.
+ if j.retryIndex~=i then
+  j.retryIndex=i;j.attempts=0;j.retryUntil=j.last+RETRY_WINDOW_MS
+ end
+ j.index=i
+ self.note='Строка '..i..' из '..#j.lines..'   /   Жду повторной отправки'
+ return true
 end
 function B:tick()
  if not self:may() then
@@ -168,13 +201,28 @@ function B:tick()
  end
  if now>=j.expires or j.gen~=app.auth.generation or j.target and
   (not sampIsPlayerConnected(j.target.id) or sampGetPlayerNickname(j.target.id)~=j.target.nick) then return self:stop('Бинд прерван. Проверьте собеседника.') end
+ local tick=sendClock()
+ -- Check even during a dialog, before returning for a busy game or the next cooldown.
+ if j.retryIndex==j.index and (tick>=j.retryUntil or tick<j.last) then
+  return self:stop('Строка '..j.index..' не отправлена за 10 с. Повторов — '..j.attempts..'. Бинд остановлен.')
+ end
  if j.index>#j.lines then
-  if now>=j.last+3 then self:stop('Расценки отправлены.') end
+  if tick>=j.last+2100 then self:stop('Расценки отправлены.') end
   return
  end
- if now<j.next or sampIsChatInputActive() or sampIsDialogActive() or not sampIsLocalPlayerSpawned() or app.dialogs.job
-  or app.sales.job or app.sales.after or app.sales.explain or app.family.task or (isPauseMenuActive and isPauseMenuActive()) then return end
- if sampSendChat(j.lines[j.index])==false then return self:stop('Фраза отклонена игрой.') end
- j.index=j.index+1;j.last=now;j.next=now+4
+ if tick<j.next or (app.desk and app.desk.call) or sampIsChatInputActive() or sampIsDialogActive() or not sampIsLocalPlayerSpawned() or app.dialogs.job
+  or app.sales.job or app.sales.after or app.sales.explain or (app.family and app.family.task) or (isPauseMenuActive and isPauseMenuActive()) then return end
+ local i=j.index
+ local line=j.lines[i]
+ if j.retryIndex==i then
+  j.attempts=j.attempts+1
+  line=line..string.rep(' ',math.min(4*j.attempts,144-#line))
+ end
+ j.sending=true
+ local ok,result=pcall(sampSendChat,line)
+ j.sending=nil
+ if not ok or result==false then return self:stop('Фраза отклонена игрой.') end
+ j.index=i+1;j.last=tick;j.next=tick+INTERVAL_MS;j.interrupted=nil
+ self.note='Отправлено '..i..' из '..#j.lines..(j.retryIndex==i and '   /   Повтор '..j.attempts or '')
 end
 return B

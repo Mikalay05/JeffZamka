@@ -82,7 +82,9 @@ function Http:start()
  if not self.runner then local made,r=pcall(self.createRunner,self);if not made then self:complete(req,0,'','worker_init_failed');return end;self.runner=r end
  local endpoint=URL
  local b=req.body
- if b.action=='table' then
+ if b.action=='measure' then
+  endpoint=URL:gsub('fam%-events$','jeff-directory')
+ elseif b.action=='table' then
   endpoint=URL:gsub('fam%-events$','jeff-table')
  elseif b.action=='access' then
   endpoint=URL:gsub('fam%-events$','jeff-access')

@@ -32,7 +32,7 @@ local function label(s) imgui.TextUnformatted(U.utf(s)) end
 local function btn(s,w) return imgui.Button(U.utf(s),imgui.ImVec2(w or -1,30)) end
 local function field(s,b,w)
  label(s);imgui.SameLine();imgui.PushItemWidth(w)
- local flags=s=='ID' and imgui.InputTextFlags and imgui.InputTextFlags.AutoSelectAll or 0
+ local flags=(s=='ID' or s=='Ранг' or s=='Дней' or s=='Цена' or s=='Прошлый ранг') and imgui.InputTextFlags and imgui.InputTextFlags.AutoSelectAll or 0
  local changed=imgui.InputText(U.utf('##'..s),b,ffi.sizeof(b),flags)
  imgui.PopItemWidth()
  return changed
@@ -57,6 +57,9 @@ function Panel.new(app,settings)
 end
 function Panel:fields()
  self.prev=buffer(4);self.cause=nil;self.why=buffer(242);self.restore=imgui.new.bool(false);self.upgrade=imgui.new.bool(false);self.mode=nil;self.scope='sale'
+ self.dayTier=nil;self.discountOnly=false;self.showHistory=false
+ self.renewDays=buffer(6,'30');self.renewPrice=buffer(24)
+ self.priceKey=nil;self.seenRank=nil;self.hadRules=false;self.referencePrice=nil;self.priceEdited=false
  set(self.rank,'2');set(self.days,'30');set(self.price)
  set(self.familyPrice);set(self.frank);set(self.part);set(self.split)
  self.vault[0]=false;self.pays[0]=false;self.explain[0]=(self.prefs or (self.app.window and self.app.window.settings) or {}).explainSale~=false
@@ -148,7 +151,9 @@ function Panel:update()
  local v=self.probe.v;local m=v and v.member
  if t and m and m.rankNumber and v.id==self.bound and v.nick==self.nick and v.gen==self.app.auth.generation and self.lastSeen~=m then
   local r=m.rankNumber;local lower=require('JeffZamka.services.OrgParser').lower
-  local source=(r<6 or (r==6 and lower(m.tag or '')==lower(self.app.sales:tag()))) and 'buy' or 'rent'
+  local config=t.policy and t.policy.ranks[r]
+  local tagged=m.discount or (m.tag and lower(m.tag)==lower(self.app.sales:tag()))
+  local source=tagged and 'buy' or (config and config.rent_on and (not config.buy_on or m.days or m.hours)) and 'rent' or 'buy'
   t.previous={id=v.id,nick=v.nick,source=source,rank=r,days=m.days,untilTime=os.time()+180}
   self.lastSeen=m
  end
@@ -167,7 +172,7 @@ function Panel:request(key,arg,plan,confirm,pay,quote)
  if self.app.terms and (key=='sr' or key=='jrent' or key=='freeinv') then
   local b=r.restore or {};r.restore=b;b.rev=self.app.terms.rev
   if quote then
-   b.quoted=true
+   b.quoted=true;b.suggested=quote.total;b.manual=quote.manual==true
    if self.upgrade[0] then b.upgrade=true;b.rank=quote.prior;b.left=quote.left;b.source=quote.mode end
   end
  end
@@ -229,20 +234,53 @@ function Panel:estimate(mode)
  if q then q.prior=prior end
  return q,why
 end
+-- Keyed on the terms of this quote, not the editable amount or the render frame.
+function Panel:syncDays()
+ local long=self.mode=='buy' and T.buyDays(number(self.rank),amount(self.price,true))==60
+ if long~=self.dayTier then
+  if long or self.dayTier then set(self.days,long and '60' or '30') end
+  self.dayTier=long
+ end
+end
+function Panel:syncPrice(force)
+ local t=self.app.terms;local rank=number(self.rank)
+ local r=t and t.policy and t.policy.ranks[rank]
+ if self.seenRank~=rank or (r and (not self.hadRules or not r[(self.mode or "buy").."_on"])) then
+  if r and r.rent_on~=r.buy_on then self.mode=r.rent_on and 'rent' or 'buy' end
+  self.seenRank=rank
+ end
+ self.hadRules=not not r
+ self.mode=self.mode or 'buy'
+ local q,why=self:estimate(self.mode)
+ local key=table.concat({self.mode,value(self.rank),self.mode=='rent' and value(self.days) or '',self.upgrade[0] and ('+'..value(self.prev)) or '-',
+  tostring(t and t.rev),tostring(q and q.left),tostring(q and q.total)},'|')
+ if force or self.priceKey~=key then
+  self.priceKey=key;self.referencePrice=q and q.total;self.priceEdited=false
+  set(self.price,q and q.total>=1000 and string.format('%.0f',q.total))
+ end
+ self:syncDays()
+ if q and self.mode=='buy' then q.days=number(self.days) or 30 end
+ return q,why
+end
 function Panel:trade(key)
  local id=self.bound
  if self.dirtyId or number(self.id)~=id or not self.nick then
   self.status='Дождитесь загрузки выбранного игрока.';return
  end
+ if self.app.terms and key~="jrenew" then self:syncPrice() end
  local rank,days,total=number(self.rank),number(self.days),amount(self.price,true)
  local quote,why,confirm
+ if key=='jrenew' then days=number(self.renewDays);total=amount(self.renewPrice,true) end
  if key~='jrenew' and self.upgrade[0] and not self.app.terms then self.status='Для повышения нужен прайс БД.';return end
  if key~='jrenew' and self.app.terms and (self.mode or self.upgrade[0] or value(self.price)=='') then
   local mode=key=='jrent' and 'rent' or 'buy'
   if self.mode and self.mode~=mode then self.status='Выбран другой вид продажи. Смените вариант в прайсе.';return end
   quote,why=self:estimate(mode)
   if not quote then self.status=why;return end
-  total=quote.total;days=quote.days
+  if self.referencePrice and self.referencePrice~=quote.total then self.status='Расчёт изменился. Сверьте сумму.';return end
+  if value(self.price)=='' and not self.priceEdited and quote.total>=1000 then total=quote.total end
+  if not total or total<1000 then self.status='Укажите положительную цену от 1 000.';return end
+  quote.manual=total~=quote.total;days=quote.days
  end
  if key~='jrenew' and (not rank or rank<1 or rank>10) then self.status='Укажите ранг от 1 до 10.';return end
  if not days or days<1 or days>3660 then self.status='Укажите число дней.';return end
@@ -259,6 +297,9 @@ function Panel:trade(key)
   confirm=action..'   /   '..self.nick..' ['..id..']'..(key=='jrenew' and '' or '   /   ранг '..rank)..'   /   '..days..' дн.   /   '..money(total)
  end
  local arg=key=='jrenew' and (id..' '..days..' '..total) or (id..' '..rank..' '..total..' '..days)
+ if quote and quote.manual then
+  confirm=confirm..'  (вручную)'
+ end
  self:request(key,arg,plan,confirm,nil,quote)
 end
 function Panel:catalog()
@@ -272,11 +313,52 @@ function Panel:catalog()
     n=n+1
     local caption=(mode=='buy' and 'Выкуп ' or 'Аренда ')..rank..'  /  '..require('JeffZamka.services.Reports').amount(r[mode],true)
     if btn((self.mode==mode and number(self.rank)==rank and '* ' or '')..caption,201) then
-     self.mode=mode;set(self.rank,tostring(rank));set(self.price);if mode=='rent' then set(self.days,'30') end
+     self.mode=mode;set(self.rank,tostring(rank));set(self.days,'30');self.priceKey=nil
     end
    end
   end
  end
+end
+function Panel:compactTabs(policy)
+ local w=self.app.window
+ local current=self.scope=='sale' and (self.mode or 'buy') or self.scope
+ for i,v in ipairs({{'buy','Выкуп'},{'rent','Аренда'},{'extend','Продление'},{'other','Визы и приём'}}) do
+  if i>1 then imgui.SameLine() end
+  local k=v[1]
+  if w:tab(v[2],k,current,155) and current~=k then
+   self.confirm=nil
+   if k=='buy' or k=='rent' then
+    self.scope='sale'
+    if self.mode~=k then
+     self.mode=k;self.priceKey=nil;self.dayTier=nil;set(self.days,'30')
+     local rule=policy and policy.ranks[number(self.rank)]
+     if policy and not (rule and rule[k..'_on']) then
+      for rank,r in ipairs(policy.ranks) do if r[k..'_on'] then set(self.rank,tostring(rank));break end end
+     end
+    end
+   else self.scope=k end
+  end
+ end
+ if self.scope=='sale' and policy then
+  local mode=self.mode or 'buy'
+  local n=0
+  for rank,r in ipairs(policy.ranks) do
+   if r[mode..'_on'] then
+    if n%6~=0 then imgui.SameLine() end
+    n=n+1
+    local label=rank..' / '..require('JeffZamka.services.Reports').amount(r[mode],true)
+    if w:tab(label,rank,number(self.rank),101) and number(self.rank)~=rank then
+     set(self.rank,tostring(rank));self.priceKey=nil
+    end
+   end
+  end
+ elseif self.scope=='extend' then
+  local active=self.discountOnly and 'discount' or 'paid'
+  if w:tab('Платное','paid',active,200) then self.discountOnly=false end
+  imgui.SameLine()
+  if w:tab('По скидке','discount',active,200) then self.discountOnly=true end
+ end
+ return self.scope
 end
 function Panel:actions()
  if not self.nick then
@@ -286,6 +368,15 @@ function Panel:actions()
  local id=tostring(self.bound)
  local t=self.app.terms;local policy=t and t.policy
  local scope=self.layout==1 and 'all' or self.tab=='other' and 'other' or self.layout==2 and 'sale' or self.scope
+ local compact=self.layout==4
+ if compact then scope=self:compactTabs(policy)
+ elseif self.layout~=3 and scope~='other' then
+  for i,r in ipairs({{'sale','Новая сделка'},{'extend','Продление'}}) do
+   if i>1 then imgui.SameLine() end
+   if self.app.window:tab(r[2],r[1],self.scope,206) then self.scope=r[1] end
+  end
+  scope=self.scope=='extend' and 'extend' or 'sale'
+ end
  if self.layout==2 and scope=='sale' then self:catalog() end
  if self.layout==3 and self.tab=='player' then
   for i,r in ipairs({{'sale','Покупка'}, {'extend','Продление'}, {'other','Визы и приём'}}) do
@@ -293,41 +384,63 @@ function Panel:actions()
    if self.app.window:tab(r[2],r[1],scope,180) then self.scope=r[1];scope=r[1] end
   end
  end
+ local discount=compact and scope=='extend' and self.discountOnly
  if scope~='other' then
- self:tint('УСЛОВИЯ СДЕЛКИ','accent')
- field('Ранг',self.rank,47);imgui.SameLine();field('Дней',self.days,62);imgui.SameLine();field('Цена',self.price,146)
- if self.mode and value(self.price)~='' then self.mode=nil end
- if self.mode and btn('Ручная сумма / снять выбор',238) then self.mode=nil end
- local total=amount(self.price,true)
- if scope=='extend' then self:tint('Платное продление требует сумму за весь срок.','muted')
- elseif self.upgrade[0] then self:tint('При повышении цена рассчитывается по прайсу БД.','muted')
- elseif total then self:tint('Итого   '..money(total)..'   |   за весь срок','muted')
- elseif policy and not self.mode then
-  self:tint(t:line(number(self.rank) or 0),'accent')
-  self:tint('Пустая цена = по прайсу. Своя сумма за весь срок, например 350 или 350000000.','muted')
+ imgui.Separator()
+ if discount then
+  self:tint('Проверим срок и тег через /members.','muted')
+ else
+ if scope=='extend' then
+  self:tint('Продление действующего ранга','accent')
+  field('Дней',self.renewDays,72);imgui.SameLine();field('За весь срок',self.renewPrice,162)
+  if not compact then self:tint('Для скидки заполнять цену не нужно. Проверим срок и тег через /members.','muted') end
+ else
+  field('Ранг',self.rank,52)
+  local rank=number(self.rank);local rule=policy and policy.ranks[rank]
+  self:syncPrice()
+  if not compact then
+  for _,v in ipairs({{'buy','Выкуп'},{'rent','Аренда'}}) do
+   if not rule or rule[v[1]..'_on'] then
+    imgui.SameLine()
+    if self.app.window:tab(v[2],v[1],self.mode,122) and self.mode~=v[1] then
+     self.mode=v[1];self.priceKey=nil;set(self.days,'30')
+    end
+   end
+  end
+  end
+  if self.mode=='rent' and self.upgrade[0] then imgui.SameLine();label('Новый срок 30 дн.')
+  else imgui.SameLine();field('Дней',self.days,64) end
+  imgui.Checkbox(U.utf('Восстановление'),self.restore);imgui.SameLine()
+  if imgui.Checkbox(U.utf('Повышение'),self.upgrade) and self.upgrade[0] and t and t.previous and t.previous.id==self.bound and t.previous.nick==self.nick and t.previous.untilTime>=os.time() then set(self.prev,tostring(t.previous.rank)) end
+  if self.upgrade[0] then imgui.SameLine();field('Прошлый ранг',self.prev,52) end
+  local q,why=self:syncPrice()
+  if field('Цена',self.price,152) then self.priceEdited=true;self:syncDays() end
+  imgui.SameLine()
+  if btn('По прайсу',135) then self:syncPrice(true) end
+  imgui.SameLine()
+  local total=amount(self.price,true)
+  self:tint(total and ('Итого '..money(total)..(q and q.total~=total and '  /  вручную' or '')) or 'Введите цену','accent')
+  if q and q.total<1000 then self:tint('В прайсе нет положительной доплаты. Укажите цену вручную.','warning')
+  elseif q then
+   self:tint('По прайсу '..money(q.total)..(self.upgrade[0] and '   /   зачёт '..money(q.credit) or '')..'   /   '..q.days..' дн.','muted')
+  else self:tint(why or 'Загрузка прайса...','warning') end
+  if not compact then self:tint('Сумму можно изменить. Пример ввода 150 или 150000000.','muted') end
  end
- imgui.Checkbox(U.utf('Объяснить оплату в /n после подтверждения предложения'),self.explain)
+ imgui.Separator()
+ imgui.Checkbox(U.utf('Пояснять в /n оплату и отказ из-за жилья'),self.explain)
  imgui.Checkbox(U.utf('Покупатель сам внесёт доплату на склад'),self.pays)
  self:tint(self.pays[0] and 'Пример: из 100кк укажите 80кк. Остальные 20кк покупатель передаст вам.' or 'Сверх лимита /offer покупатель передаёт деньги вам через банк или трейд.','muted')
  if self.pays[0] then
   field('Его часть',self.part,124);imgui.SameLine();self:tint('Пусто = вся доплата','muted')
   self:tint('Укажите полную сумму или 200кк. Лимит проверит игра.','muted')
  end
- if scope~='extend' then
- imgui.Checkbox(U.utf('Восстановление'),self.restore);imgui.SameLine()
- if imgui.Checkbox(U.utf('Повышение'),self.upgrade) and self.upgrade[0] and t and t.previous and t.previous.id==self.bound and t.previous.nick==self.nick and t.previous.untilTime>=os.time() then set(self.prev,tostring(t.previous.rank)) end
- if self.upgrade[0] then field('Прошлый ранг',self.prev,52) end
- if self.upgrade[0] or self.mode then
-  local mode=self.mode or ((number(self.rank) or 0)>6 and 'rent' or 'buy')
-  local q,why=self:estimate(mode)
-  if q then self:tint((mode=='buy' and 'Выкуп' or 'Аренда')..'   /   '..q.days..' дн.   /   зачёт '..money(q.credit)..'   /   к оплате '..money(q.total),'accent')
-  elseif why then self:tint(why,'warning') end
  end
+ if scope~='extend' then
  if self.restore[0] then
 
-  for i,key in ipairs({'ПСЖ','Дом','Неактив','Бан','Варн','Другое'}) do
-   if i>1 then imgui.SameLine() end
-   if btn((self.cause==key and '* ' or '')..key,94) then self.cause=key end
+  for i,key in ipairs({'ПСЖ','Дом','Неактив','Бан','Варн','С аренды','Другое'}) do
+   if (i-1)%4~=0 then imgui.SameLine() end
+   if btn((self.cause==key and '* ' or '')..key,120) then self.cause=key end
   end
   if self.cause=='Другое' then field('Причина',self.why,360) end
   if btn('Восстановить без оплаты',240) then
@@ -344,25 +457,30 @@ function Panel:actions()
   imgui.SameLine()
   if btn('Остановить бинд',211) then self.app.desk:push('stop') end
  end
- if btn('Продать вечный',211) then self:trade('sr') end
- imgui.SameLine();if btn('Сдать в аренду',211) then self:trade('jrent') end
+ local opt=policy and policy.ranks[number(self.rank)]
+ if t and (not opt or not opt[(self.mode or 'buy')..'_on']) then self:tint('Выберите доступный ранг.','warning')
+ elseif self.mode=='buy' and btn('Оформить выкуп',211) then self:trade('sr')
+ elseif self.mode=='rent' and btn('Сдать в аренду',211) then self:trade('jrent') end
  imgui.SameLine();if btn('Карточка /members',211) then self:request('jmember') end
+ imgui.SameLine();if btn('Напомнить про /offer##sale',211) then self:request('joffer',id) end
  end
- if scope~="sale" or self.layout==2 then
- if btn('Продлить за плату',211) then self:trade('jrenew') end
- imgui.SameLine();if btn('Продлить по скидке',211) then self:request('jdiscount',id,nil,'Льготное продление для '..self.nick..' ['..id..']?') end
+ if scope=='extend' then
+ if not discount and btn('Продлить за плату',211) then self:trade('jrenew') end
+ if not compact then imgui.SameLine() end
+ if (not compact or discount) and btn('Продлить по скидке',211) then self:request('jdiscount',id,nil,'Льготное продление для '..self.nick..' ['..id..']?') end
  imgui.SameLine();if btn('Напомнить про /offer',211) then self:request('joffer',id) end
+ end
  local pending=self.app.sales.job
  if pending and pending.id==self.bound and pending.nick==self.nick and pending.submittedOffer and pending.system then
   for _,line in ipairs(self.app.sales.explanation(pending)) do self:tint(line,'accent') end
   if btn('Объяснить оплату в /n',230) then self:request('jexplain',id) end
  end
  end
- end
- if scope=="all" or scope=="other" then
+ if self.layout==1 or scope=="other" then
  imgui.Separator()
  local cfg=self.app.window.settings
- if scope=='other' then field('Ранг',self.rank,54) end
+ if scope=='other' and (not compact or self.more) then field('Ранг',self.rank,54) end
+ if compact then imgui.Checkbox(U.utf('Пояснить в /n отказ из-за жилья'),self.explain) end
  if policy then self:tint('Бесплатно с '..policy.min_family..' ранга семьи. Проверьте ранг вручную.','muted') end
  imgui.Checkbox(U.utf('После выдачи визы внести 10 000 000 на склад'),self.vault)
  if btn('Бесплатный ранг '..(policy and policy.free_rank or '?'),211) then
@@ -576,14 +694,26 @@ function Panel:content()
  local a=self.app.auth
  local d=self.app.desk
  if d then
-  if btn('Рядом до 12 м',148) then d:push('near') end
+  if btn('Рядом до 12 м',120) then d:push('near') end
   if self.nick then
-   imgui.SameLine();if btn('Вся история',140) then d:push('lookup',{nick=self.nick}) end
-   imgui.SameLine();if V.visible(w,'chat') and btn('Чат @'..self.bound,121) then
-    d:push('target',{id=self.bound,nick=self.nick});d:open('chat')
+   imgui.SameLine()
+   if d.call then
+    if btn('Отмена  F12',116) then d:push('cancelCall') end
+   elseif btn('Позвонить',116) then
+    d:push('dial',{source='panel',id=self.bound,nick=self.nick})
+   end
+   imgui.SameLine();if btn('Вся история',116) then d:push('lookup',{nick=self.nick}) end
+   if V.visible(w,'chat') then
+    imgui.SameLine();if btn('Чат @'..self.bound,102) then
+     d:push('target',{id=self.bound,nick=self.nick});d:open('chat')
+    end
    end
   end
-  if fam then imgui.SameLine();if btn('/fam Как пополнить',179) then d:push('famtip') end end
+  if fam then imgui.SameLine();if btn('/fam Как пополнить',162) then d:push('famtip') end end
+  if self.nick and d.callText then
+   local msg,color=d:callText(self.bound,self.nick)
+   if msg then self:tint(msg,color) end
+  end
   if d.near then
    imgui.Separator();self:tint('Игроки поблизости    /    '..#d.near,'muted')
    for i,r in ipairs(d.near) do
@@ -605,7 +735,7 @@ function Panel:content()
    end
   end
  end
- if org then tab(self.layout==1 and 'Больница' or 'Продажа','player') end
+ if org then tab((self.layout==1 or self.layout==4) and 'Больница' or 'Продажа','player') end
  if fam then tab('Семья','family') end
  if org and self.layout==2 then tab('Прочие','other') end
  if self.sale and org then tab('Расчёт','pay') end
@@ -618,7 +748,10 @@ function Panel:content()
  if self.tab=='pay' and org then self:payments()
  elseif self.tab=='family' and fam then self:familyPage()
  elseif org then self:actions() end
- if self.nick and self.tab~='pay' then self:history(v) end
+ if self.nick and self.tab~='pay' then
+  if self.layout==4 and btn(self.showHistory and 'Скрыть историю' or 'Показать историю',211) then self.showHistory=not self.showHistory end
+  if self.layout~=4 or self.showHistory then self:history(v) end
+ end
  if self.app.sales.job or self.app.sales.after or self.app.sales.watching or (self.app.family and self.app.family.task) then
   if btn('Остановить автоматизацию') then self.open[0]=false;self.app:push('stopSales') end
  end

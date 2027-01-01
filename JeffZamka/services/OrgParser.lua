@@ -178,41 +178,98 @@ local function memberRow(line)
 end
 local function navigation(first)
  local s=lower(first):gsub('^%[[^%]]*%]%s*',''):gsub('%s+',' ')
- if s:match('^следующая страница') then return 'next' end
- if s:match('^предыдущая страница') then return 'prev' end
+ if s:match('^следующая страница') or s:match('^вперед%s*>+$') or s:match('^вперёд%s*>+$') then return 'next' end
+ if s:match('^предыдущая страница') or s:match('^назад%s*<+$') then return 'prev' end
+end
+-- Both /members readers use the same visible rows. Unlike /lmenu, empty
+-- separators (including colour resets and tabs) are not selectable here.
+local function memberLines(body)
+ local raw=(body or ''):gmatch('[^\r\n]+')
+ return function()
+  for s in raw do
+   local line=P.clean(s)
+   if line~='' then return line end
+  end
+ end
+end
+-- Passive /members reader. Select only a unique navigation row, never a member.
+function P.roster(style,title,body)
+ local total=P.online(title)
+ if not total or total>1004 or type(body)~='string' or (style~=5 and style~=4 and style~=2) then return nil,'Ожидался /members' end
+ local page={total=total,rows={},lines={}}
+ local index,header=0,style==5
+ local seen={}
+ for line in memberLines(body) do
+  page.lines[#page.lines+1]=line:gsub('\t','   |   ')
+  local first=P.clean(line:match('^[^\t]*'))
+  local nav=navigation(first)
+  local r=not nav and memberRow(line)
+  if header and not r and not nav then
+   if not lower(line):find('ранг',1,true) then return nil,'Неизвестный заголовок' end
+  else
+   if nav=='next' then
+    if page.next~=nil then return nil,'Две кнопки перехода на следующую страницу' end
+    page.next=index
+   elseif r and r.rankNumber and r.id<=1003 and not seen[r.id] then
+    seen[r.id]=true;page.rows[#page.rows+1]=r
+   elseif nav~='prev' then return nil,'Неизвестная строка или повтор ID' end
+   index=index+1
+  end
+  header=false
+ end
+ if #page.rows==0 and (page.next or total>0 or #page.lines==0) then return nil,'Нет распознанных игроков' end
+ P.trace('roster','игроков=%d, строк=%d, далее=%s',#page.rows,index,tostring(page.next))
+ return page
+end
+function P.rentalRows(list,policy,tag,own,filter,all)
+ local rows,allowed,labels={},{},{}
+ for i,r in ipairs(policy and policy.ranks or {}) do
+  if r.rent_on then allowed[i]=true;labels[#labels+1]=tostring(i) end
+ end
+ for _,r in ipairs(list) do
+  local h=(r.days or 0)*24+(r.hours or 0)
+  local forever=r.discount or (r.tag and tag and tag~='' and lower(r.tag)==lower(tag))
+  local me=r.nick:lower()==(own or ''):lower()
+  local rent=allowed[r.rankNumber] and h>0 and not forever and not me
+  if (all or rent) and (r.nick:lower():find(filter:lower(),1,true) or tostring(r.id)==filter) then
+   rows[#rows+1]={r=r,left=(r.days or r.hours) and h or math.huge,me=me,rent=rent,
+    status=me and 'Вы' or forever and 'Вечная скидка' or rent and 'Аренда' or 'Прочие',
+    color=rent and (h<168 and 'negative' or h<336 and 'warning' or 'positive') or 'muted'}
+  end
+ end
+ table.sort(rows,function(a,b)
+  if a.left~=b.left then return a.left<b.left end
+  return a.r.nick:lower()<b.r.nick:lower()
+ end)
+ return rows,table.concat(labels,', ')
 end
 function P.member(style,title,body,target,nick)
  if not P.online(title) or (style~=5 and style~=4 and style~=2) then return nil,'dialog' end
  local index=0
  local found,row,nextIndex
  local signature={}
- local raw=(body or ''):gsub('\r\n','\n'):gsub('\r','\n')
  local header=style==5
- for rawLine in raw:gmatch('[^\n]+') do
-  -- Strip colours and layout padding before splitting into columns.
-  local line=P.clean(rawLine)
-  if line~='' then
-   local first=P.clean(line:match('^[^\t]*'))
-   local nav=navigation(first)
-   local r=not nav and memberRow(line) or nil
-   if header and not r and not nav then
-    header=false
-   else
-    header=false
-    if nav=='next' then
-     if nextIndex then return nil,'navigation' end
-     nextIndex=index
-    elseif r then
-     signature[#signature+1]=tostring(r.id)
-     if r.id==target then
-      if found or r.nick:lower()~=nick:lower() then return nil,'mismatch' end
-      found=index;row=r
-     end
-    elseif not nav then
-     return nil,'format'
+ for line in memberLines(body) do
+  local first=P.clean(line:match('^[^\t]*'))
+  local nav=navigation(first)
+  local r=not nav and memberRow(line) or nil
+  if header and not r and not nav then
+   header=false
+  else
+   header=false
+   if nav=='next' then
+    if nextIndex then return nil,'navigation' end
+    nextIndex=index
+   elseif r then
+    signature[#signature+1]=tostring(r.id)
+    if r.id==target then
+     if found or r.nick:lower()~=nick:lower() then return nil,'mismatch' end
+     found=index;row=r
     end
-    index=index+1
+   elseif not nav then
+    return nil,'format'
    end
+   index=index+1
   end
  end
  if found then return found,'found',row end
@@ -230,6 +287,16 @@ function P.remaining(row)
  local a=row.days and (row.days..' дн.') or ''
  if row.hours then a=a..(a~='' and ' ' or '')..row.hours..' ч.' end
  return a~='' and ('Осталось '..a) or 'Срок не указан'
+end
+-- Only recognised organisation windows. Never respond from the observation hook.
+function P.measure(style,title,body)
+ if (style~=2 and style~=4 and style~=5) or type(body)~='string' or type(title)~='string' then return end
+ local bank=P.balance(title)
+ if bank and bank<=9007199254740991 and (P.menuIndex(style,title,body,'members') or P.menuIndex(style,title,body,'slots') or P.menuIndex(style,title,body,'sale')) then
+  return 'bank',bank
+ end
+ local n=P.online(title)
+ if n and n<=1004 and (lower(P.clean(title)):find('организаци',1,true) or lower(P.clean(body:sub(1,240))):match('ник%s+игрока.-ранг')) then return 'online',n end
 end
 P.lower=lower
 return P

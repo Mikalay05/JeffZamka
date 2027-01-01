@@ -109,13 +109,22 @@ function T.bounds(body,days)
  a,b=T.amount(a),T.amount(b)
  if a and b and a>0 and a<=b then return a,b end
 end
+function T.buyDays(rank,total)
+ return rank==6 and total and total>150000000 and 60 or 30
+end
+-- Only discard the remainder of whole-dollar daily pricing, never a capped surplus.
+function T.rounding(total,system,days)
+ return days and days>=1 and system>0 and total>=system and total-system<days and system%days==0
+end
 function T.plan(j,low,high)
  if not low or high>999999999 then return end
  if j.kind~='loyal' and j.total>high*j.days and j.total-high*j.days>2147483647 then return end
  local rate=j.kind=='loyal' and low or math.min(math.floor(j.total/j.days),high)
  if rate<low then return end
  j.system=rate*j.days
- if j.kind=='loyal' or (not j.upgraded and not j.quoted and j.total-j.system<j.days) then j.total=j.system end
+ if j.kind=='loyal' or (j.total<=high*j.days and T.rounding(j.total,j.system,j.days)) then
+  j.total=j.system;j.buyerPlan=nil
+ end
  return rate
 end
 function T.confirm(s,j)

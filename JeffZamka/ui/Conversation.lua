@@ -465,7 +465,7 @@ function H.register(w)
   I.SetNextWindowSize(I.ImVec2(width,height),I.Cond.Always)
   local n=w.theme:push()
   local framed=border(w.app.desk.chat,w.app.desk.chat.tab)
-  local open=I.Begin(U.utf('Разговоры   /   Jeff '..(w.app.version or '15.6.2')..'###jeffTalk'),w.app.desk.side,I.WindowFlags.NoResize+I.WindowFlags.NoMove+I.WindowFlags.NoSavedSettings)
+  local open=I.Begin(U.utf('Разговоры   /   Jeff '..(w.app.version or '15.6.12')..'###jeffTalk'),w.app.desk.side,I.WindowFlags.NoResize+I.WindowFlags.NoMove+I.WindowFlags.NoSavedSettings)
   local ok,err=true,nil
   if open then ok,err=pcall(H.draw,w,true) end
   I.End();if framed then I.PopStyleColor(1) end;w.theme:pop(n)

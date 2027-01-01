@@ -132,6 +132,24 @@ function A:line(k,text,preview)
  if not ok or not raw or U.utf(raw)~=expanded then return nil,'Игра не поддерживает часть символов' end
  local full='/'..k..' '..raw
  if #full>144 then return nil,'Превышен лимит в 144 байта' end
+ local offer=self.app and self.app.desk and self.app.desk.binder
+ if offer and offer.lastSlot then
+  local lower=require('JeffZamka.services.OrgParser').lower(raw)
+  local tag=text:match('^%s*{slot([1-9])}')
+  -- Explicit marker wins. Untagged ads must mention a single unambiguous rank.
+  local match,finish,ambiguous
+  for n,pos in lower:gmatch('%f[%d]([1-9])%s*%-?й?%s+ранг%f[^а-яёa-z0-9_]()') do
+   if match and n~=match then ambiguous=true end
+   if not match or tag==n then match=n;finish=pos-1 end
+  end
+  local rank=tag or (not ambiguous and match and not lower:match('в%s+фам') and not lower:match('в%s+семь') and not lower:find('виза',1,true) and match)
+  if tag and match and tag~=match then rank=nil end
+  local note=' (ласт слот)'
+  if rank and offer:lastSlot(tonumber(rank)) and not lower:find('ласт слот',1,true) and #full+#note<=144 then
+   local pos=(rank==match and finish) or #raw
+   full='/'..k..' '..raw:sub(1,pos)..note..raw:sub(pos+1)
+  end
+ end
  return full
 end
 function A:stop(k)
@@ -206,6 +224,7 @@ function A:setPhone(value,cfg)
 end
 function A:getNumber()
  local id=self:ready()
+ if self.app.desk and self.app.desk.call then return say('Дождитесь звонка игроку.') end
  if not id or self.number then return say('Проверьте привязку ника или дождитесь ответа.') end
  if self.app.dialogs.job or self.app.sales.job or sampIsDialogActive() then return say('Меню занято.') end
  self.number={id=id,owner=self.app.auth.gameNick,gen=self.app.auth.generation,untilTime=os.time()+8}
@@ -215,8 +234,7 @@ end
 function A:message(line)
  local n=self.number
  if not n or n.gen~=self.app.auth.generation or os.time()>=n.untilTime then return end
- local nick,id,num=U.clean(line):match('^([%w_]+)%[(%d+)%]:%s*(%d+)%s*$')
- if nick and tonumber(id)==n.id and nick:lower()==n.owner:lower() then n.result=num end
+ n.result=U.numberReply(line,n.id,n.owner) or n.result
 end
 -- Распознаёт окно оплаты рекламы. Возвращает 'ask' (Да/Нет) или 'pay' (Оплатить) и цену.
 function A.adDialog(b1,b2,body,id,style,title)
@@ -318,6 +336,7 @@ function A:start(only)
 end
 function A:blocked()
  local a=self.app
+ if a.desk and a.desk.call then return true end
  return (a.desk and a.desk.binder and (a.desk.binder.job or a.desk.binder.pending)) or (a.desk and a.desk.side and a.desk.side[0]) or (a.desk and a.desk.chat and a.desk.chat:waiting()) or a.window.open[0] or (a.window.panel and a.window.panel.open[0]) or a.dialogs.job or a.sales.job or a.sales.after
   or a.family.task or a.logger.details.pending or (a.reference and (a.reference.job or #a.reference.queue>0))
   or sampIsChatInputActive() or sampIsDialogActive() or (isPauseMenuActive and isPauseMenuActive())

@@ -153,7 +153,7 @@ function X.required(w)
  if get(t.deferInput)==U.utf('отложить новости') then
   I.SameLine()
   if btn('Отложить на 5 минут',206) then
-   t.locked=false;t.snooze=os.time()+300;t.deferInput=nil;w.open[0]=false;w.page=t.previous or 'today'
+   t.locked=false;t.snooze=os.time()+300;t.deferInput=nil;w.open[0]=false;w.page=t.previousPage or 'today'
   end
  end
 end

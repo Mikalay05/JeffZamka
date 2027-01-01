@@ -5,8 +5,10 @@ local profiles={{'org','Зам. организации'},{'family','Зам. семьи'},{'extra','Доп
 function V.get(w)
  local s=w.settings;local id=tostring(w.app.auth.id or 'guest')
  if type(s.profiles)~='table' then s.profiles={} end
- if type(s.profiles[id])~='table' then s.profiles[id]={layout=1} end
- return s.profiles[id]
+ if type(s.profiles[id])~='table' then s.profiles[id]={} end
+ local p=s.profiles[id]
+ if p.layoutVersion~=4 then p.layout=4;p.layoutVersion=4 end
+ return p
 end
 local function has(w,k)
  local r=w.app.auth.roles or {}
@@ -17,7 +19,7 @@ end
 function V.show(w,k) return has(w,k) and V.get(w)[k]~=false end
 local gates={places='family',people='leader accessAdmin',admin='admin',leader='leader',sales='org admin leader accessAdmin',
  receipt='org family admin leader accessAdmin',binder='org leader accessAdmin',reference='org leader accessAdmin',
- offline='org',profile='org family leader accessAdmin admin',team='org family leader accessAdmin admin',
+ roster='org',offline='org',profile='org family leader accessAdmin admin',team='org family leader accessAdmin admin',
  journals='org family leader accessAdmin admin',report='org family admin leader accessAdmin',
  prices='org family leader accessAdmin',chat='extra',piar='extra',addons='extra'}
 function V.visible(w,id)
@@ -34,7 +36,7 @@ local function save(w)
 end
 function V.header(w)
  local s=V.get(w)
- if I.Button(U.utf('JEFF  '..(w.app.version or '15.6.2')..'  v'),I.ImVec2(148,29)) then w.profilesOpen=not w.profilesOpen end
+ if I.Button(U.utf('JEFF  '..(w.app.version or '15.6.12')..'  v'),I.ImVec2(148,29)) then w.profilesOpen=not w.profilesOpen end
  if w.profilesOpen then
   for _,p in ipairs(profiles) do
    if has(w,p[1]) then
@@ -50,13 +52,13 @@ function V.header(w)
 end
 function V.layout(w)
  local s=V.get(w)
- if I.Button(U.utf('Вид карточки  '..(s.layout or 1)..'  v')) then w.layoutOpen=not w.layoutOpen end
+ if I.Button(U.utf('Вид карточки  '..(s.layout or 4)..'  v')) then w.layoutOpen=not w.layoutOpen end
  if w.layoutOpen then
-  for k,v in ipairs({'Обычный','Витрина','По темам'}) do
+  for k,v in ipairs({'Обычный','Витрина','По темам','Компактный'}) do
    I.SameLine()
    if I.Button(U.utf(v)) then s.layout=k;save(w);w.layoutOpen=false end
   end
  end
- return s.layout or 1
+ return s.layout or 4
 end
 return V

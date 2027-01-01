@@ -38,6 +38,7 @@ function Application:registerEvents()
  sampev.onServerMessage=function(color,text)
   pcall(require('JeffZamka.services.TimeMark').observe,self,text)
   local deskOk,deskWhy=pcall(self.desk.observe,self.desk,text)
+  if deskOk and deskWhy==false then return false end
   if not deskOk then self.debug:error('Desk.message','Ошибка разбора события',deskWhy) end
   if self.access and self.access.lookup then pcall(self.access.onMessage,self.access,text) end
   if self.piar and self.piar.number then pcall(self.piar.message,self.piar,text) end
@@ -68,6 +69,25 @@ function Application:registerEvents()
  sampev.onShowDialog=function(id,style,title,b1,b2,text)
   local parser=require 'JeffZamka.services.OrgParser'
   parser.trace('open','окно=%s стиль=%s байт=%s',tostring(id),tostring(style),tostring(#(text or '')))
+  if self.desk.call then
+   local ok,result=pcall(self.desk.phoneDialog,self.desk,id,style,title,b1,b2,text)
+   if not ok then
+    self.desk:endCall('Ошибка чтения телефонной книги.')
+    self.debug:error('Desk.phone','Проверка телефонной книги',result)
+   elseif result==false then return false end
+  end
+  local offline=self.desk.offline
+  if offline and offline.batch and offline.batch.running then
+   local ok,result=pcall(offline.dismissDialog,offline,id,style,title,b1,b2,text)
+   if not ok then
+    offline:cancel('Ошибка проверки окна')
+    self.debug:error('Offline.dismiss','Проверка увольнения',result)
+   elseif result==false then return false end
+  end
+  if self.reference and self.reference.observe then
+   local ok,err=pcall(self.reference.observe,self.reference,style,title,text)
+   if not ok then self.debug:error('Reference.observe','Ошибка чтения',err) end
+  end
   -- A new dialog replaces the previous one, including a timed-out confirmation.
   self.sales.confirmation=nil
   if self.sales:selfOffer(title,text) then return false end

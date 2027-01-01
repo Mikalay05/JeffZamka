@@ -205,7 +205,7 @@ function UI.report(w,s,d)
   if not r.export then r:cancel();r.page=nil end
  end
  if not s.from then
-  setPeriod(s);s.actor=buf(25);s.who=buf(25);s.tab=org and 'org' or 'family';s.kk=I.new.bool(false);s.asc=I.new.bool(false)
+  setPeriod(s);s.actor=buf(25);s.who=buf(25);s.tab=org and 'org' or 'family';s.kk=I.new.bool(false);s.asc=I.new.bool(true)
  end
  local function query(export)
   return {from=read(s.from),to=read(s.to),deputy=s.tab~='staff' and read(s.actor) or '',player=s.tab~='staff' and read(s.who) or '',scope=s.tab,sort=s.asc[0] and 'asc' or 'desc',
@@ -277,6 +277,75 @@ function UI.profile(w,s,d)
  end
 end
 
+function UI.roster(w,s,d)
+ if not w.app.auth.roles.org then return end
+ local P=require 'JeffZamka.services.OrgParser'
+ w:heading('Состав организации    /    Онлайн')
+ local v=w.app.dialogs.roster
+ if btn('Обновить /members',181) and not (v and v.pending) then s.rPage=1;d:push('roster') end
+ I.SameLine();tone(w,v and v.note or 'Прочитайте состав, чтобы увидеть сроки.')
+ if not v or v.gen~=w.app.auth.generation or v.pending then return end
+ if not v.complete then
+  if #v.lines>0 then
+   tone(w,'Список неполный. Показан исходный текст без выбора игроков.','warning')
+   for _,line in ipairs(v.lines) do text(line) end
+  end
+  return
+ end
+ s.rTab=s.rTab or 'rent'
+ for i,k in ipairs({{'rent','Аренда'},{'all','Все онлайн'},{'raw','Текст /members'}}) do
+  if i>1 then I.SameLine() end
+  if w:tab(k[2],k[1],s.rTab,160) then s.rTab=k[1];s.rPage=1 end
+ end
+ s.rFilter=s.rFilter or buf(26)
+ local filter=read(s.rFilter)
+ local rawView=s.rTab=='raw'
+ local rows=v.lines
+ if not rawView then
+  local t=w.app.terms;local ready=t and t:fresh()
+  local ranks
+  rows,ranks=P.rentalRows(v.rows,ready and t.policy or nil,w.app.sales:tag(),w.app.auth.gameNick,filter,s.rTab=='all')
+  tone(w,ready and ('Арендные ранги   '..(ranks~='' and ranks or 'отключены')) or 'Жду актуальный прайс из БД.',ready and 'accent' or 'warning')
+  text('Ник или ID');I.SameLine();field('ron',s.rFilter,152);I.SameLine()
+  if filter~=s.rLast then s.rPage=1;s.rLast=filter end
+ end
+ local pages=math.max(1,math.ceil(#rows/13))
+ s.rPage=math.min(s.rPage or 1,pages)
+ if btn('<',46) then s.rPage=math.max(1,s.rPage-1) end
+ I.SameLine();text(s.rPage..' / '..pages);I.SameLine();if btn('>',46) then s.rPage=math.min(pages,s.rPage+1) end
+ I.SameLine();tone(w,'Найдено   '..#rows)
+ if not rawView then
+  tone(w,'До 7 дней','negative');I.SameLine();tone(w,'7-13 дней','warning');I.SameLine();tone(w,'От 14 дней','positive')
+  local c=d.call or d.callStatus
+  if c and c.source=='roster' then
+   local msg,color=d:callText(c.id,c.nick)
+   if msg then
+    I.SameLine();tone(w,c.nick..'   '..msg,color)
+    if d.call then I.SameLine();if btn('Отмена  F12',102) then d:push('cancelCall') end end
+   end
+  end
+  I.Separator();tone(w,'Игрок и ID   /   Alt+J');I.SameLine(210);tone(w,'Ранг')
+  I.SameLine(389);tone(w,'Осталось');I.SameLine(502);tone(w,'Тип');I.SameLine(642);tone(w,'Связь')
+ end
+ for i=(s.rPage-1)*13+1,math.min(#rows,s.rPage*13) do
+  if rawView then text(rows[i]) else
+   local item=rows[i];local r=item.r
+   local name=r.nick..' ['..r.id..']'
+   if item.me then text(name)
+   elseif btn(name..'##on'..r.id,195) then d:push('fromRoster',{id=r.id,nick=r.nick}) end
+   I.SameLine(210);text('['..r.rankNumber..'] '..r.rankName:sub(1,18))
+   I.SameLine(389);tone(w,(r.days or r.hours) and P.remaining(r):gsub('^Осталось ','') or '—',item.color)
+   I.SameLine(502);tone(w,item.status,item.color)
+   if not item.me then
+    I.SameLine(642)
+    if d.call then tone(w,d.call.id==r.id and 'Ожидание' or '—')
+    elseif btn('Позвонить##dial'..r.id,103) then
+     d:push('dial',{source='roster',id=r.id,nick=r.nick,list=v})
+    end
+   end
+  end
+ end
+end
 function UI.offline(w,s,d)
  w:heading('Офлайн    /    Состав организации')
  local o=d.offline
@@ -286,26 +355,28 @@ function UI.offline(w,s,d)
   tone(w,'Неактивны от '..q.days..' дн.     '..(q.noRent and 'Без аренды' or 'Все сроки')..'     Поиск   '..(q.filter=='' and 'все' or q.filter),'accent')
   if o.note then tone(w,o.note,'warning') end
   if btn('Отменить   F12',176) then o:cancel();return end
+  local reason=q.reason
   if not q.running then
    q.input=q.input or buf(150,U.utf('Неактив'))
    I.SameLine();text('Причина');I.SameLine();field('kickReason',q.input,240)
-   local reason=require('encoding').UTF8:decode(read(q.input),'CP1251')
+   reason=require('encoding').UTF8:decode(read(q.input),'CP1251')
    tone(w,'Проверьте все страницы. Нажмите на ник в списке, чтобы исключить его.','warning')
    if #q.items>0 and btn('Подтверждаю увольнение ('..#q.items..')',285) then d:push('dismiss',reason) end
   else
-   I.SameLine();text('Отправлено '..q.sent..' из '..#q.items..'     Пропущено '..q.skipped)
-   text('Причина   '..q.reason..'    /    Пауза 4 с. Закрытие меню остановит очередь.')
+   I.SameLine();text('Причин отправлено '..q.sent..' из '..#q.items..'     Пропущено '..q.skipped)
   end
   for i,r in ipairs(q.items) do
    if not q.running then
     if btn('Исключить  '..r.nick..'##kick'..i,239) then table.remove(q.items,i);break end
    else text((i<q.index and 'Пройдено   ' or '')..r.nick) end
-   I.SameLine(260);text('Ранг '..tostring(r.rank or '-')..'    /    '..r.last)
+   I.SameLine(253);text('Ранг '..tostring(r.rank or '-'))
+   I.SameLine(335);tone(w,r.reason or o.reason(reason,r,q.days),'accent')
   end
   return
  end
  if btn('Прочитать /lmenu',184) then d:push('offline') end
- I.SameLine();tone(w,o.note or 'Выбор игрока откроет историю.')
+ if o.note and #o.note>70 then tone(w,o.note:gsub('%. Причин отправлено','.\nПричин отправлено'),'warning')
+ else I.SameLine();tone(w,o.note or 'Выбор игрока откроет историю.') end
  local p=w.app.terms and w.app.terms.policy
  local threshold=tonumber(p and p.inactive_days) or 60
  if btn((o.inactive and '[x] ' or '[ ] ')..'Неактивные от '..threshold..' дн.##inactive',234) then
@@ -345,13 +416,14 @@ local function quote(w,line,colour)
   local first,last,code=line:find('(:u1f%x%x%x:)',pos)
   if not first then break end
   local green=code==':u1f7e2:'
-  if not green and code~=':u1f534:' then break end
+  local yellow=code==':u1f7e1:'
+  if not green and not yellow and code~=':u1f534:' then break end
   if first>pos then tone(w,line:sub(pos,first-1),colour);I.SameLine(0,0) end
   if I.GetWindowDrawList and I.GetCursorScreenPos and I.Dummy and I.GetTextLineHeight then
    local h=I.GetTextLineHeight();local p=I.GetCursorScreenPos()
-   I.GetWindowDrawList():AddCircleFilled(I.ImVec2(p.x+h/2,p.y+h/2),h*0.36,green and 0xFF72CF36 or 0xFF5757EB,18)
+   I.GetWindowDrawList():AddCircleFilled(I.ImVec2(p.x+h/2,p.y+h/2),h*0.36,yellow and 0xFF37D6FF or green and 0xFF72CF36 or 0xFF5757EB,18)
    I.Dummy(I.ImVec2(h,h))
-  else tone(w,'•',green and 'positive' or 'negative') end
+  else tone(w,'•',yellow and 'warning' or green and 'positive' or 'negative') end
   pos=last+1
   if pos>#line then return end
   I.SameLine(0,0)
@@ -379,7 +451,7 @@ function UI.binder(w,s,d)
  if not v.ref.salary or not v.ref.salary.rows or not next(v.ref.salary.rows) then
   tone(w,'В БД нет зарплат. Записать их может лидер или администратор БД.','warning')
  end
- tone(w,'Интервал 4 с. При флуде один повтор через 7 с. F12 — стоп. Отдельный ранг   /zp7')
+ tone(w,'Интервал 900 мс. Повторы до 10 с на строку. Один ранг — /zp7. Остановка — F12.')
  local f=b.form
  if v.editable and not f and btn('Изменить общий текст',226) then
   b.form={rows={},rev=v.rev}
@@ -420,6 +492,11 @@ function UI.settings(w)
  for i,p in ipairs({{'overlay','На экране'},{'chat','В чате'},{'quiet','Отключить'}}) do
   if i>1 then I.SameLine() end
   if w:tab(p[2],p[1],m,166) then w.app.desk:push('alerts',p[1]) end
+ end
+ tone(w,'Плотность фона подсказок об инвайте и платеже')
+ for k,n in ipairs({0,25,50,75,100}) do
+  if k>1 then I.SameLine() end
+  if w:tab(n..'%##inviteOpacity',n,w.settings.inviteOpacity or 25,96) then w.app.desk:push('prefs',{key='opacity',value=n}) end
  end
  tone(w,'Alt+M   меню     /     Alt+J   игрок     /     ПКМ + Alt+J   по прицелу')
  tone(w,'Клавиши чата настраиваются выше.')

@@ -18,24 +18,61 @@ function N.visible()
  return a and a.auth.ok and a.auth.connected and not a.window.open[0] and not a.window.panel.open[0] and
   N.messages[1]~=nil and N.messages[1].expires>os.time()
 end
+-- Prefer the draw list. Older mimgui builds can draw in a borderless transparent layer.
+function N.backdrop(i,alpha)
+ local n=0
+ if i.PushStyleColor and i.PopStyleColor and i.Col and i.ImVec4 then
+  if i.Col.WindowBg~=nil then i.PushStyleColor(i.Col.WindowBg,i.ImVec4(.04,.07,.11,alpha));n=n+1 end
+  if i.Col.Border~=nil then i.PushStyleColor(i.Col.Border,i.ImVec4(0,0,0,0));n=n+1 end
+ elseif i.SetNextWindowBgAlpha then i.SetNextWindowBgAlpha(alpha) end
+ return n
+end
 function N.draw()
  local i=require 'mimgui'
  local u=require 'JeffZamka.core.Util'
  local f=i.WindowFlags
  local x,y=getScreenResolution()
- local h=30
- for _,v in ipairs(N.messages) do if os.time()<v.expires then h=h+22*math.ceil(#v.s/52) end end
- i.SetNextWindowPos(i.ImVec2(math.max(0,x-492),math.max(0,y-h-134)),i.Cond.Always)
- i.SetNextWindowSize(i.ImVec2(math.min(476,x-8),h+12),i.Cond.Always)
- local theme=N.app.window.theme
- local pushed=theme:push()
- local show=i.Begin('##JeffFeed',nil,f.NoTitleBar+f.NoResize+f.NoMove+f.NoInputs+f.NoSavedSettings+f.NoFocusOnAppearing)
+ local width=math.min(495,x-28)
+ local function size(s) return i.CalcTextSize and i.CalcTextSize(u.utf(s)).x or #s*8 end
+ local lines={}
+ for idx=#N.messages,1,-1 do
+  local v=N.messages[idx]
+  if os.time()<v.expires then
+   local s=v.s:gsub('%s+',' ')
+   while s~='' do
+    local k=math.min(92,#s)
+    while k>1 and size(s:sub(1,k))>width-12 do k=k-1 end
+    if k<#s then k=s:sub(1,k):match('.*()%s') or k end
+    local line=s:sub(1,k);s=s:sub(k+1)
+    lines[#lines+1]={s=u.utf(line),x=x-20-size(line),warn=v.important}
+   end
+  end
+ end
+ local step=(i.GetTextLineHeight and i.GetTextLineHeight() or 16)+5
+ local h=#lines*step
+ local w=N.app.window
+ local margin=28
+ if require('JeffZamka.services.DailyGoal').visible(w) then margin=w.app.activity.congrats and 208 or 124 end
+ local top=math.max(4,y-h-margin)
+ local list=i.GetForegroundDrawList or i.GetOverlayDrawList
+ if list and pcall(function()
+  local dl=list()
+  for k,v in ipairs(lines) do
+   local ty=top+(k-1)*step
+   dl:AddText(i.ImVec2(v.x+1,ty+1),0xF0000000,v.s)
+   dl:AddText(i.ImVec2(v.x,ty),v.warn and 0xFF67D8FF or 0xFFFFFFFF,v.s)
+  end
+ end) then return end
+ i.SetNextWindowPos(i.ImVec2(x-width-16,top),i.Cond.Always)
+ i.SetNextWindowSize(i.ImVec2(width,h+18),i.Cond.Always)
+ local n=N.backdrop(i,0)
+ local show=i.Begin('##JeffFeed',nil,f.NoTitleBar+f.NoResize+f.NoMove+f.NoInputs+f.NoSavedSettings+f.NoFocusOnAppearing+(f.NoBackground or 0)+(f.NoScrollbar or 0))
  if show then pcall(function()
-  theme:text('JEFFERSON    /    '..os.date('%H:%M'),'accent')
-  for _,v in ipairs(N.messages) do if os.time()<v.expires then
-   for k=1,#v.s,52 do theme:text(u.utf(v.s:sub(k,k+51)),v.important and 'warning' or 'text') end
-  end end
+  for _,v in ipairs(lines) do
+   if i.SetCursorPosX then i.SetCursorPosX(math.max(4,v.x-(x-width-16)-6)) end
+   w.theme:text(v.s,'text',v.warn and '#FFDD77' or '#FFFFFF')
+  end
  end) end
- i.End();theme:pop(pushed)
+ i.End();if n>0 then i.PopStyleColor(n) end
 end
 return N

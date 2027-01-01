@@ -164,11 +164,12 @@ function O:preview(filter)
  local targets,seen={},{}
  for _,r in ipairs(self:filtered(filter,days)) do
   local nick=r.nick:lower()
-  if not seen[nick] and nick~=a.gameNick:lower() and nick:match('^[a-z0-9_]+$') and #nick<=24 then
+  if not seen[nick] and nick~=a.gameNick:lower() and nick:match('^[a-z0-9_]+$') and #nick<=24 and (r.no or 0)<10 then
    seen[nick]=true;targets[#targets+1]={nick=r.nick,last=r.last,rank=r.no,absent=r.absent}
   end
  end
  if #targets==0 then self.note='Нет подходящих игроков.';return end
+ self.note=nil
  self.batch={items=targets,gen=a.generation,owner=a.gameNick,days=days,sent=0,skipped=0,filter=filter,noRent=self.noRent}
 end
 function O:cancel(reason)
@@ -176,15 +177,25 @@ function O:cancel(reason)
  if not q then return end
  self.batch=nil
  if q.running then self.completed=nil end
- self.note=(reason or 'Отменено')..'. Команд отправлено '..q.sent..', пропущено '..q.skipped
+ self.note=(reason or 'Отменено')..'. Причин отправлено '..q.sent..', пропущено '..q.skipped
+end
+function O.reason(prefix,r,limit)
+ return ('%s (%d/%d дн. не в сети)'):format(prefix,r.absent,limit)
 end
 function O:begin(reason)
  local q=self.batch
  if not q or q.running or #q.items==0 or not leader(self.app) then return end
  if not policyOK(self) or not self.completed or os.time()-self.completed>300 then return self:cancel('Обновите состав и настройки') end
- if not reason or #reason<2 or #reason>70 or reason:find('[%c{}]') or reason:match('^%s*/') then self.note='Укажите причину от 2 до 70 символов.';return end
- q.reason=reason;q.running=true;q.index=1;q.next=os.time()+3
- self.note='Увольнение по списку. F12 остановит оставшиеся команды.'
+ if not reason or #reason<2 or reason:find('[%c{}]') or reason:match('^%s*/') or not reason:find('%S') then
+  self.note='Укажите причину увольнения.';return
+ end
+ for _,r in ipairs(q.items) do
+  if not r.absent or r.absent<q.days then return self:cancel('Проверьте срок отсутствия') end
+  if #O.reason(reason,r,q.days)>70 then self.note='Сократите причину до 70 символов вместе со сроком.';return end
+ end
+ for _,r in ipairs(q.items) do r.reason=O.reason(reason,r,q.days) end
+ q.reason=reason;q.running=true;q.index=1;q.phase='next';q.next=O.now()+3
+ self.note='Старт через 3 секунды. F12 — отмена.'
 end
 local function online(nick)
  for id=0,1003 do
@@ -194,23 +205,70 @@ local function online(nick)
   end
  end
 end
-function O:tickBatch()
- local q=self.batch;if not q then return end
+local function batchValid(self,q)
  local app=self.app;local a=app.auth;local w=app.window
  if not leader(app) or not policyOK(self) or q.gen~=a.generation or q.owner~=a.gameNick or not self.inactive or q.days~=self:thresholdDays()
+  or q.noRent~=self.noRent
   or not w.open[0] or w.page~='offline' or not sampIsLocalPlayerSpawned() or sampGetGamestate()~=3
-  or not self.completed or os.time()-self.completed>300+(q.running and #q.items*5 or 0) then return self:cancel('Условия изменились') end
- if not q.running or os.time()<q.next then return end
- if app.sales.job or app.sales.after or app.dialogs.job or app.desk.binder.job or app.desk.binder.pending
-  or sampIsDialogActive() or sampIsChatInputActive() or (isPauseMenuActive and isPauseMenuActive()) then return end
+  or not self.completed or os.time()-self.completed>300+(q.running and #q.items*7 or 0) then return false end
+ local ok,id=sampGetPlayerIdByCharHandle(PLAYER_PED)
+ return ok and (sampGetPlayerNickname(id) or ''):lower()==q.owner:lower()
+end
+local function targetValid(q,r)
+ return r and r.absent and r.absent>=q.days and (r.rank or 0)<10 and #r.nick<=24 and r.nick:match('^[%w_]+$')
+  and r.nick:lower()~=q.owner:lower() and r.reason==O.reason(q.reason,r,q.days)
+end
+local function label(s)
+ return P.lower(P.clean(s)):gsub('%s+',' '):gsub('[!%.:]+$','')
+end
+-- /uninviteoff takes only the exact nickname. The server asks for the reason
+-- in a separate INPUT dialog. A numeric dialog ID alone is not evidence.
+function O:dismissDialog(id,style,title,b1,b2,body)
+ local q=self.batch
+ if not q or not q.running then return end
+ local r=q.items[q.index]
+ if q.phase~='prompt' or O.now()>=q.deadline or not batchValid(self,q) or not targetValid(q,r)
+    or q.target~=r.nick or style~=1 or type(id)~='number' or id<0
+    or P.clean(title):lower()~=r.nick:lower() or label(b1)~='изгнать' or label(b2)~='назад'
+    or label(body)~='укажите причину увольнения игрока из фракции' then
+  self:cancel('Другое окно. Проверьте вручную');return
+ end
+ q.phase='answer';q.dialogId=id;q.due=O.now()+0.3
+ self.note='Проверен ник '..r.nick..'   /   '..r.reason
+ return false
+end
+function O:tickBatch()
+ local q=self.batch;if not q then return end
+ if not batchValid(self,q) then return self:cancel('Условия изменились') end
+ local now=O.now()
+ if not q.running or (q.phase=='next' and now<q.next) then return end
+ local app=self.app
  local r=q.items[q.index]
  if not r then return self:cancel('Список обработан') end
- if not r.absent or r.absent<q.days or not r.nick:match('^[%w_]+$') or r.nick:lower()==a.gameNick:lower() then return self:cancel('Строка изменилась') end
- local ok,id=sampGetPlayerIdByCharHandle(PLAYER_PED)
- if not ok or (sampGetPlayerNickname(id) or ''):lower()~=q.owner:lower() then return self:cancel('Сменился аккаунт') end
- q.next=os.time()+4;q.index=q.index+1
- if online(r.nick) then q.skipped=q.skipped+1;self.note='В сети, пропущен '..r.nick;return end
- if sampSendChat('/uninviteoff '..r.nick..' '..q.reason)==false then return self:cancel('Ошибка отправки') end
- q.sent=q.sent+1;self.note='Отправлена команда для '..r.nick..'. F12 — остановить.'
+ if not targetValid(q,r) then return self:cancel('Строка изменилась') end
+ if q.phase~='next' and now>=q.deadline then return self:cancel('Нет ответа для '..r.nick) end
+ if app.sales.job or app.sales.after or app.dialogs.job or app.desk.binder.job or app.desk.binder.pending or app.desk.call
+  or (app.piar and (app.piar.vr or app.piar.number)) or (app.family and app.family.task)
+  or sampIsDialogActive() or sampIsChatInputActive() or (isPauseMenuActive and isPauseMenuActive()) then
+  if q.phase~='next' then self:cancel('Увольнение прервано') end
+  return
+ end
+ if q.phase=='prompt' or (q.phase=='answer' and now<q.due) then return end
+ if online(r.nick) then
+  if q.phase=='answer' then return self:cancel(r.nick..' уже в сети') end
+  q.skipped=q.skipped+1;q.index=q.index+1;q.next=now+4
+  self.note='В сети, пропущен '..r.nick;return
+ end
+ if q.phase=='next' then
+  q.target=r.nick;q.phase='prompt';q.deadline=now+9
+  self.note='Жду окно для '..r.nick
+  if sampSendChat('/uninviteoff '..r.nick)==false then self:cancel('Ошибка отправки') end
+ elseif q.phase=='answer' then
+  if r.nick~=q.target or not q.dialogId then return self:cancel('Игрок изменился') end
+  local id=q.dialogId
+  q.phase='next';q.next=now+4;q.index=q.index+1;q.dialogId=nil
+  if sampSendDialogResponse(id,1,-1,r.reason)==false then return self:cancel('Не удалось отправить причину') end
+  q.sent=q.sent+1;self.note=r.nick..'   /   причина отправлена'
+ end
 end
 return O

@@ -1,5 +1,6 @@
 -- Local outbox. Each acceptance and each payment has a stable proof ID.
 local U=require 'JeffZamka.core.Util'
+local T=require 'JeffZamka.services.TradeParser'
 local L={};L.__index=L
 local say=require('JeffZamka.services.Notices').say
 local function key(s) return s.body.id:sub(1,8) end
@@ -50,6 +51,9 @@ function L.balance(s)
   e=math.max(0,n-share,math.min(e,n,extra))
   extra=extra-e;share=share-(n-e)
  end
+ -- Read old receipts without changing already transmitted amounts or allocated payments.
+ if not s.roundingChecked and extra>0 and (b.kind=='discount' or b.kind=='rent' or b.kind=='renew')
+   and T.rounding(b.agreed,b.system_paid,b.days) and b.system_paid/b.days<5000000 then extra=0 end
  return share+extra,share,extra
 end
 function L:noticeFor(s,state)
@@ -95,7 +99,7 @@ function L:record(j)
   rule_rev=j.rule_rev,upgraded=j.upgraded,credit=j.credit,left_days=j.left_days,
   previous_rank=j.previous_rank,recovery=j.recovery,agreed=j.total or 0,system_paid=j.system or 0,percent=j.percent or 0,days=j.days,visa_deposit=j.deposit or false,
   epoch=U.serverTime and U.serverTime() or os.time()}
- local s={owner=j.owner,body=b,payments={}}
+ local s={owner=j.owner,body=b,payments={},roundingChecked=true}
  table.insert(self.items,1,s)
  if #self.items>100 then self:trim() end
  self.selected=b.id;self.dirty=true;self.nextTry=0

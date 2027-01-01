@@ -43,6 +43,7 @@ function R:request(q)
  if q.scope=='player' and not (q.player or ''):match('^[%w_]+$') then self.note='”кажите точный игровой ник.';return end
  if q.export then
   if self.writing or self.export then return end
+  q.sort='asc'
   local suffix=os.date('!%Y%m%d_%H%M%S',os.time()+10800)..'_'..U.uuid():sub(1,5)
   self.file='Jeff_'..q.scope..'_'..suffix..'.xlsx'
   self.export=X.new(self.app.storage.root..self.file,q.kk,R.kind,q)

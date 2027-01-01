@@ -567,7 +567,7 @@ local function navigation(w)
  item('today','Моя активность')
  section('Игроки и состав')
  if w.app.desk then
-  item('profile','История игрока');item('offline','Офлайн');item('team','Активность замов')
+  item('profile','История игрока');item('roster','Онлайн /members');item('offline','Офлайн');item('team','Активность замов')
  end
  section('Сделки и отчёты')
  item('sales','Продажи')
@@ -596,7 +596,7 @@ function Window:content()
  if self.page=='places' then return require('JeffZamka.services.Places').gallery(self) end
  if self.page=='addons' then return require('JeffZamka.services.Addons').draw(self) end
  if self.app.desk and (self.page=='team' or self.page=='receipt') then require('JeffZamka.ui.Work').draw(self)
- elseif self.app.desk and ({profile=true,offline=true,chat=true,binder=true,report=true})[self.page] then require('JeffZamka.ui.Desk').draw(self,self.page)
+ elseif self.app.desk and ({profile=true,roster=true,offline=true,chat=true,binder=true,report=true})[self.page] then require('JeffZamka.ui.Desk').draw(self,self.page)
  elseif self.page=='people' then require('JeffZamka.ui.People').draw(self)
  elseif self.page=='sales' then self:salesPage()
  elseif self.page=='reference' then require('JeffZamka.ui.Directory').draw(self)
@@ -638,7 +638,7 @@ function Window:draw()
  local pushed=self.theme:push()
  local rounded=imgui.StyleVar and imgui.StyleVar.FrameRounding and imgui.PushStyleVarFloat and imgui.PopStyleVar
  if rounded then imgui.PushStyleVarFloat(imgui.StyleVar.FrameRounding,5) end
- local title='JEFFERSON     /     v'..(self.app.version or '15.6.2')..'###jeff15'
+ local title='JEFFERSON     /     v'..(self.app.version or '15.6.12')..'###jeff15'
  local visible
  if self.app.terms and self.app.terms.locked then
   if imgui.SetNextWindowCollapsed then imgui.SetNextWindowCollapsed(false,imgui.Cond.Always) end
@@ -678,6 +678,10 @@ function Window:paymentText(n)
  end
  if n.state then self.theme:text(U.utf(n.state),'muted') end
 end
+local function inviteBg(w)
+ local opacity=math.min(100,math.max(0,tonumber(w.settings.inviteOpacity) or 25))
+ return require('JeffZamka.services.Notices').backdrop(imgui,opacity/100)
+end
 function Window:drawPayment()
  local n=self.app.ledger.notice
  if not n then return end
@@ -690,10 +694,11 @@ function Window:drawPayment()
  imgui.SetNextWindowPos(imgui.ImVec2(x-width-16,math.max(0,math.min(top,y-height-12))),imgui.Cond.Always)
  imgui.SetNextWindowSize(imgui.ImVec2(width,height),imgui.Cond.Always)
  local colors=self.theme:push()
+ local bg=inviteBg(self)
  local visible=imgui.Begin('##JeffPaymentToast',nil,f.NoTitleBar+f.NoResize+f.NoMove+f.NoInputs+f.NoSavedSettings+f.NoFocusOnAppearing)
  local ok,err=true,nil
  if visible then ok,err=pcall(self.paymentText,self,n) end
- imgui.End();self.theme:pop(colors)
+ imgui.End();if bg>0 then imgui.PopStyleColor(bg) end;self.theme:pop(colors)
  if not ok then self.app.ledger.notice=nil;self.app.debug:error('Toast','Ошибка уведомления',err) end
 end
 function Window:register()
@@ -707,6 +712,7 @@ function Window:register()
   local f=imgui.WindowFlags
   imgui.SetNextWindowPos(imgui.ImVec2(math.max(0,w-370),math.floor(h*0.22)),imgui.Cond.Always)
   imgui.SetNextWindowSize(imgui.ImVec2(350,100),imgui.Cond.Always)
+  local bg=inviteBg(self)
   local visible=imgui.Begin('##JeffInviteToast',nil,f.NoTitleBar+f.NoResize+f.NoMove+f.NoInputs+f.NoSavedSettings+f.NoFocusOnAppearing)
   if visible then
    local group=n.picture and imgui.BeginGroup and imgui.EndGroup and require('JeffZamka.services.Places').tile(imgui,n.picture,76)
@@ -717,7 +723,7 @@ function Window:register()
    label(n.state)
    if group then imgui.EndGroup() end
   end
-  imgui.End()
+  imgui.End();if bg>0 then imgui.PopStyleColor(bg) end
  end)
  frame.HideCursor=true
  local N=require 'JeffZamka.services.Notices'

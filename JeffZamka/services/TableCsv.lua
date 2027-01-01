@@ -1,9 +1,10 @@
 local U=require 'JeffZamka.core.Util'
 local C={}; C.__index=C
 function C.new(app) return setmetatable({app=app},C) end
-local function row(a)
+local function row(a,limit)
  local cells={}
  for k,x in ipairs(a) do
+  if limit and k>limit then break end
   local s=U.present(x)
   if s:match('^%s*[=+@%-]') then s="'"..s end
   cells[k]='"'..s:gsub('"','""')..'"'
@@ -21,7 +22,10 @@ function C:start(q)
  self.path=self.app.storage.root..self.name
  self.file=io.open(self.path..'.part','wb')
  if not self.file then self.status='Не удалось создать файл в папке скрипта.';return end
- q.action='sheet';q.offset=0;q.export=nil;q.kk=nil
+ -- Use the same per-sale information for both CSV layouts. Output the original column count.
+ self.limit=q.section=='sheet_plus' and 22 or 8
+ q.section='sheet_plus'
+ q.action='sheet';q.sort='asc';q.offset=0;q.export=nil;q.kk=nil
  self.query=q;self.num=0;self.header=nil;self.gen=self.app.auth.generation;self.status='Подготовка CSV...'
 end
 function C:finish()
@@ -57,7 +61,7 @@ end
 function C:preview(q)
  if not self:allowed() then return end
  if self.publish and self.publish.busy then return end
- self.publish={q={from=q.from,to=q.to,kind=q.kind,sort=q.sort,deputy=q.deputy,player=q.player,cutoff=q.cutoff},
+ self.publish={q={from=q.from,to=q.to,kind=q.kind,sort='asc',deputy=q.deputy,player=q.player,cutoff=q.cutoff},
   gen=self.app.auth.generation,offset=0,rows={},seen={},mode='preview',page=1,added=0}
 end
 function C:commit(p)
@@ -143,12 +147,18 @@ function C:tick()
    type(d.columns)~='table' or type(d.items)~='table' or #d.columns<8 or not d.cutoff then
    return self:abort('Выгрузка остановлена. HTTP '..tostring(code)..' '..U.present(d and d.error))
   end
-  local head=row(d.columns)
+  local head=row(d.columns,self.limit)
   if self.header and (head~=self.header or d.cutoff~=q.cutoff) then return self:abort('Данные изменились. Повторите выгрузку.') end
   if not self.header and not self.file:write('\239\187\191'..head) then return self:abort('Ошибка записи CSV.') end
   self.header=head;q.cutoff=d.cutoff
   for _,v in ipairs(d.items) do
-   if type(v)~='table' or #v~=#d.columns or not self.file:write(row(v)) then return self:abort('Не удалось записать строку.') end
+   if type(v)~='table' or #v~=#d.columns or #v~=22 then return self:abort('Проверьте версию формата отчёта.') end
+   if U.present(v[21])~='' then
+    v[7]=U.utf('Не требуется (free rank)');v[8]=v[7]
+   elseif U.present(v[10])=='' and tonumber(v[18])==0 and tonumber(v[16])==0 and tonumber(v[17])==0 and U.present(v[8])=='' then
+    v[8]=U.utf('Не требуется (0%, нет вне системы)')
+   end
+   if not self.file:write(row(v,self.limit)) then return self:abort('Не удалось записать строку.') end
    self.num=self.num+1
   end
   if U.present(d.next)=='' then return self:finish() end

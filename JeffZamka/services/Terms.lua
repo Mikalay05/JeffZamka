@@ -37,7 +37,7 @@ function T:quote(mode,rank,days,upgrade,prior,source,left)
   if not days or days<1 then return nil,'Укажите срок аренды.' end
   q.total=math.floor(r.rent*days/30+0.5)
  end
- if q.total<=0 then return nil,'Сумма доплаты должна быть положительной.' end
+ if q.total<=0 and not upgrade then return nil,'Сумма доплаты должна быть положительной.' end
  return q
 end
 local errors={conflict='Прайс уже изменили. Сбросьте правки и обновите цены.',forbidden='Нет доступа.',values='Проверьте цены, длину текста и получателей.',audience='Проверьте получателей.'}
@@ -58,7 +58,7 @@ function T:send(q)
   if self.first then self.popup=self.remaining>0;self.first=false end
   if self.remaining==0 then
    self.popup=false
-   if self.locked then self.locked=false;self.deferInput=nil;self.app.window.open[0]=self.hadWindow;self.app.window.page=self.previous or 'today' end
+   if self.locked then self.locked=false;self.deferInput=nil;self.app.window.open[0]=self.hadWindow;self.app.window.page=self.previousPage or 'today' end
   end
   if q.op=='publish' then self.post=nil;self.history=nil;self.tried=nil;self.note='Новость опубликована.';self.tab='history';self.reload={op='history',offset=0}
   elseif q.op=='save' then self.edit=nil;self.history=nil;self.note='Цены сохранены.'
@@ -78,7 +78,7 @@ function T:tick()
   and not (desk.offline and desk.offline.batch) and not (desk.binder and desk.binder.job)
   and (not sampIsLocalPlayerSpawned or sampIsLocalPlayerSpawned()) and not sampIsDialogActive()
   and not sampIsChatInputActive() and not (isPauseMenuActive and isPauseMenuActive()) then
-  if not self.locked then self.hadWindow=w.open[0];self.previous=w.page end
+  if not self.locked then self.hadWindow=w.open[0];self.previousPage=w.page end
   self.popup=false;self.locked=true;self.tab='inbox';w.page='office';w.open[0]=true
  end
  if self.busy or self.queued or not app.http:idle() then return end

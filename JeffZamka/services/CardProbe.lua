@@ -127,6 +127,7 @@ function C:tick()
   if now>=v.levelDeadline then self.level=nil;v.lvl='timeout';self:trace('level.timeout') end
   return
  end
+ if app.desk and app.desk.call then return end
  if v.lvl~='wait' and v.org~='wait' then return end
  if now>=v.finishBy then
   if v.org=='wait' then v.org='busy' end
